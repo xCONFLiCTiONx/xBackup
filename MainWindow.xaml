@@ -16,29 +16,7 @@
                         DoubleClickCommand="{Binding ShowWindowCommand}"
                         MenuActivation="RightClick">
             <tb:TaskbarIcon.ContextMenu>
-                <ContextMenu Background="#1A1A1E" Foreground="#F4F4F5" BorderBrush="#2C2C33" BorderThickness="1">
-                    <ContextMenu.Resources>
-                        <Style TargetType="MenuItem">
-                            <Setter Property="Background" Value="#1A1A1E"/>
-                            <Setter Property="Foreground" Value="#F4F4F5"/>
-                            <Setter Property="Padding" Value="12,7"/>
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="MenuItem">
-                                        <Border x:Name="Border" Background="{TemplateBinding Background}" CornerRadius="6" Margin="2" Padding="{TemplateBinding Padding}">
-                                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Border" Property="Background" Value="#2B1B0E"/>
-                                                <Setter Property="Foreground" Value="#FAAD3F"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ContextMenu.Resources>
+                <ContextMenu>
                     <MenuItem Header="Show xBackup" Click="MenuShow_Click"/>
                     <MenuItem Header="Exit Application" Click="MenuExit_Click"/>
                 </ContextMenu>
