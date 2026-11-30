@@ -70,6 +70,16 @@ namespace xBackup
                 args.Handled = true;
             };
 
+            EventManager.RegisterClassHandler(
+                typeof(FrameworkElement),
+                UIElement.GotKeyboardFocusEvent,
+                new System.Windows.Input.KeyboardFocusChangedEventHandler((s, _) =>
+                {
+                    if (s is FrameworkElement fe && fe.FocusVisualStyle != null)
+                        fe.FocusVisualStyle = null;
+                }),
+                handledEventsToo: true);
+
             base.OnStartup(e);
 
             bool silentMode = e.Args.Contains("--silent", StringComparer.OrdinalIgnoreCase);
