@@ -587,6 +587,7 @@ namespace xBackup
                         JOIN Snapshots s ON fv.SnapshotId = s.Id
                         WHERE s.Status = 'Complete'
                           AND fv.ChangeType != 'Deleted'
+                          AND fv.IsCorrupted = 0
                           AND fv.BackupPath IS NOT NULL
                           AND fv.BackupPath != ''
                           AND fv.Hash IS NOT NULL
@@ -644,6 +645,28 @@ namespace xBackup
                     command.Parameters.AddWithValue("@id", versionId);
                     command.ExecuteNonQuery();
                 }
+                return true;
+            });
+        }
+
+        public void MarkVersionsCorrupted(IEnumerable<int> versionIds)
+        {
+            var ids = versionIds.Distinct().ToList();
+            if (ids.Count == 0) return;
+
+            RunWithRetry(() =>
+            {
+                using var tx = _connection.BeginTransaction();
+                using var command = _connection.CreateCommand();
+                command.Transaction = tx;
+                command.CommandText = "UPDATE FileVersions SET IsCorrupted = 1 WHERE Id = @id";
+                var idParam = command.Parameters.Add("@id", SqliteType.Integer);
+                foreach (int id in ids)
+                {
+                    idParam.Value = id;
+                    command.ExecuteNonQuery();
+                }
+                tx.Commit();
                 return true;
             });
         }

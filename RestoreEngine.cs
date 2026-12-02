@@ -14,7 +14,9 @@ namespace xBackup
         public RestoreEngine(BackupCatalog catalog, string backupRoot)
         {
             _catalog = catalog;
-            _backupRoot = backupRoot;
+            _backupRoot = string.IsNullOrEmpty(backupRoot) || backupRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? backupRoot
+                : backupRoot + Path.DirectorySeparatorChar;
         }
 
         public void RestoreFiles(List<(string sourcePath, FileVersion version)> filesToRestore, string? targetPath, bool fullRestore, bool overwrite, CancellationToken token, Action<string, int, int> onProgress, Action<string>? onError = null)

@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -1188,7 +1190,7 @@ namespace xBackup
             try
             {
                 AppendLog("Mounting Home-PC ReFS container for restore...", AccentBrightBrush);
-                mountedDrive = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
+                mountedDrive = NormalizeDriveRoot(await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X"))));
                 UpdateHomeMountUi(mountedDrive);
                 await Task.Delay(2500);
             }
@@ -1238,6 +1240,7 @@ namespace xBackup
             var restoreErrors = new List<string>();
             try
             {
+                mountedDrive = NormalizeDriveRoot(mountedDrive);
                 AppendLog($"Initializing Catalog Restore for {filesToRestore.Count:N0} files...", AccentBrightBrush);
                 string dbPath = Path.Combine(mountedDrive, "BackupCatalog.db");
                 using var catalog = new BackupCatalog(dbPath);
@@ -1320,7 +1323,7 @@ namespace xBackup
 
                 string preStatus = VhdxManager.CheckVhdxMountStatus(vhdxPath);
                 AppendLog("Mounting Home-PC ReFS VHDX container...", AccentBrightBrush);
-                mountedDrive = VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X"));
+                mountedDrive = NormalizeDriveRoot(VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
                 mountedByUs = (preStatus == "NotMounted");
                 Dispatcher.Invoke(() => UpdateHomeMountUi(mountedDrive));
                 AppendLog($"Home-PC VHDX attached at {mountedDrive} (mountedByUs={mountedByUs})", SuccessBrushColor);
@@ -1550,6 +1553,15 @@ namespace xBackup
                     DeleteCheckpoint();
 
                     // Deletion tracking
+                    if (!Dispatcher.HasShutdownStarted)
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            CurrentFilePath = null;
+                            TxtProgressDetails.Text = "Tracking deletions...";
+                            TxtProgressDetails.Foreground = AccentBrightBrush;
+                        });
+                    }
                     AppendLog("Tracking deletions...", MutedBrushColor);
                     foreach (var f in catalog.GetAllFiles())
                     {
@@ -1680,11 +1692,65 @@ namespace xBackup
             catch { }
         }
 
-        private static string CalculateHash(string filePath)
+        private static string NormalizeDriveRoot(string drive)
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sha = SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(drive)) return drive;
+            return drive.EndsWith(Path.DirectorySeparatorChar) ? drive : drive + Path.DirectorySeparatorChar;
+        }
+
+        private static string ToLongPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+            if (path.Length >= 240) return @"\\?\" + path;
+            return path;
+        }
+
+        private static string CalculateHash(
+            string filePath,
+            CancellationToken cancellationToken,
+            Action<long, long>? onBytesProgress = null)
+        {
+            const int BufferSize = 1024 * 1024;
+            using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite,
+                bufferSize: BufferSize,
+                options: FileOptions.SequentialScan);
+
+            long totalLength = stream.CanSeek ? stream.Length : 0;
+            bool trackProgress = onBytesProgress != null && totalLength > 4L * 1024 * 1024;
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+            try
+            {
+                long totalRead = 0;
+                Stopwatch? progressSw = trackProgress ? Stopwatch.StartNew() : null;
+                int bytesRead;
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bytesRead = stream.Read(buffer, 0, buffer.Length);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (bytesRead <= 0) break;
+
+                    hasher.AppendData(buffer, 0, bytesRead);
+                    totalRead += bytesRead;
+
+                    if (trackProgress && progressSw!.ElapsedMilliseconds >= 150)
+                    {
+                        progressSw.Restart();
+                        onBytesProgress!(totalRead, totalLength);
+                    }
+                }
+
+                return Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         private async void BtnVerify_Click(object sender, RoutedEventArgs e)
@@ -1720,7 +1786,7 @@ namespace xBackup
                 await Task.Run(() =>
                 {
                     string preStatus = VhdxManager.CheckVhdxMountStatus(vhdxPath);
-                    string mountedDrive = VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X"));
+                    string mountedDrive = NormalizeDriveRoot(VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
                     mountedByUs = (preStatus == "NotMounted");
                     Thread.Sleep(1500);
 
@@ -1757,6 +1823,9 @@ namespace xBackup
                 _isVerifying = false;
                 BtnVerify.Content = "Verify Integrity (SHA-256)";
                 SetUiState(processing: false);
+                TxtProgressDetails.Text = "Ready";
+                CurrentFilePath = null;
+                TxtProgressDetails.Foreground = MutedBrushColor;
                 _cts?.Dispose();
                 _cts = null;
                 _ = Task.Run(RefreshAllMountStatuses);
@@ -1805,6 +1874,10 @@ namespace xBackup
                     AppLogger.Info("INTEGRITY", $"Skipped {cycle} integrity check (last verified UTC: {lastCheckUtc:O}).");
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AppendLog($"{cycle} integrity check warning: {ex.Message}", AccentBrightBrush);
@@ -1813,54 +1886,189 @@ namespace xBackup
 
         private int PerformIntegrityCheckInternal(BackupCatalog catalog, string mountedDrive, CancellationToken cancellationToken)
         {
+            string driveRoot = NormalizeDriveRoot(mountedDrive);
             var files = catalog.GetFilesForIntegrityVerification();
             int total = files.Count;
             if (total == 0) return 0;
 
+            int maxWorkers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+            AppLogger.Info("INTEGRITY", $"Starting SHA-256 integrity verification for {total:N0} files ({maxWorkers} workers)...");
+
+            if (!Dispatcher.HasShutdownStarted)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    PrgBar.Maximum = total;
+                    PrgBar.Value = 0;
+                    CurrentFilePath = null;
+                    TxtProgressDetails.Text = $"Verifying [0/{total:N0}] Initializing...";
+                    TxtProgressDetails.Foreground = AccentBrightBrush;
+                });
+            }
+
             int checkedCount = 0;
             int corruptCount = 0;
-            var sw = Stopwatch.StartNew();
+            int missingCount = 0;
+            int readErrorCount = 0;
+            long totalBytesVerified = 0;
+            var corruptIds = new ConcurrentBag<int>();
+            object progressLock = new();
+            var totalSw = Stopwatch.StartNew();
+            var uiSw = Stopwatch.StartNew();
+            var logSw = Stopwatch.StartNew();
 
-            Dispatcher.Invoke(() => { PrgBar.Maximum = total; PrgBar.Value = 0; });
-
-            foreach (var (id, backupPath, expectedHash) in files)
+            void ReportUi(string? displayPath, string fileLabel, int currentChecked, long bytesSoFar, bool force = false)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                string physicalPath = Path.Combine(mountedDrive, backupPath);
-
-                if (!_isSilentMode && (checkedCount == 0 || sw.ElapsedMilliseconds > 100 || checkedCount == total - 1))
+                lock (progressLock)
                 {
-                    sw.Restart();
-                    Dispatcher.Invoke(() =>
+                    if (!force && uiSw.ElapsedMilliseconds < 150) return;
+                    uiSw.Restart();
+                }
+
+                double pct = total > 0 ? currentChecked * 100.0 / total : 0;
+                double mbPerSec = totalSw.Elapsed.TotalSeconds > 0.2
+                    ? (bytesSoFar / (1024.0 * 1024.0)) / totalSw.Elapsed.TotalSeconds
+                    : 0;
+                string statusText = $"Verifying [{currentChecked:N0}/{total:N0} • {pct:F1}% • {FormatBytes(bytesSoFar)} • {mbPerSec:F1} MB/s] {fileLabel}";
+
+                if (!Dispatcher.HasShutdownStarted)
+                {
+                    Dispatcher.BeginInvoke(() =>
                     {
-                        CurrentFilePath = physicalPath;
-                        TxtProgressDetails.Text = $"Verifying [{checkedCount + 1:N0}/{total:N0}] {Path.GetFileName(backupPath)}";
-                        PrgBar.Value = checkedCount;
+                        CurrentFilePath = displayPath;
+                        TxtProgressDetails.Text = statusText;
+                        TxtProgressDetails.Foreground = AccentBrightBrush;
+                        PrgBar.Value = currentChecked;
                     });
                 }
+            }
 
-                if (File.Exists(physicalPath))
+            void MaybeLogProgress(int currentChecked, long bytesSoFar, string currentName)
+            {
+                bool shouldLog = false;
+                lock (progressLock)
                 {
-                    if (!string.IsNullOrEmpty(expectedHash))
+                    if (logSw.Elapsed.TotalSeconds >= 30)
                     {
-                        try
-                        {
-                            if (CalculateHash(physicalPath) != expectedHash)
-                            {
-                                AppendLog($"BIT ROT DETECTED: {backupPath}", DangerBrushColor);
-                                catalog.MarkVersionCorrupted(id);
-                                corruptCount++;
-                            }
-                        }
-                        catch { }
+                        logSw.Restart();
+                        shouldLog = true;
                     }
                 }
-                else
+
+                if (shouldLog)
                 {
-                    catalog.MarkVersionCorrupted(id);
-                    corruptCount++;
+                    double pct = total > 0 ? currentChecked * 100.0 / total : 0;
+                    double mbPerSec = totalSw.Elapsed.TotalSeconds > 0.2
+                        ? (bytesSoFar / (1024.0 * 1024.0)) / totalSw.Elapsed.TotalSeconds
+                        : 0;
+                    AppLogger.Info("INTEGRITY", $"Progress: {currentChecked:N0}/{total:N0} ({pct:F1}%), {FormatBytes(bytesSoFar)} verified ({mbPerSec:F1} MB/s), current: {currentName}");
                 }
-                checkedCount++;
+            }
+
+            try
+            {
+                Parallel.ForEach(
+                    files,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = maxWorkers,
+                        CancellationToken = cancellationToken
+                    },
+                    item =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        string displayPhysicalPath = Path.Combine(driveRoot, item.BackupPath);
+                        string ioPath = ToLongPath(displayPhysicalPath);
+                        string fileName = Path.GetFileName(item.BackupPath);
+
+                        if (File.Exists(ioPath))
+                        {
+                            if (!string.IsNullOrEmpty(item.Hash))
+                            {
+                                try
+                                {
+                                    long fileLen = 0;
+                                    try { fileLen = new FileInfo(ioPath).Length; } catch { }
+
+                                    if (fileLen >= 16L * 1024 * 1024)
+                                    {
+                                        ReportUi(
+                                            displayPhysicalPath,
+                                            $"{fileName} (0 B / {FormatBytes(fileLen)})",
+                                            Volatile.Read(ref checkedCount),
+                                            Interlocked.Read(ref totalBytesVerified),
+                                            force: true);
+                                    }
+
+                                    string actualHash = CalculateHash(
+                                        ioPath,
+                                        cancellationToken,
+                                        (read, len) => ReportUi(
+                                            displayPhysicalPath,
+                                            $"{fileName} ({FormatBytes(read)} / {FormatBytes(len)})",
+                                            Volatile.Read(ref checkedCount),
+                                            Interlocked.Read(ref totalBytesVerified) + read));
+
+                                    if (fileLen > 0)
+                                    {
+                                        Interlocked.Add(ref totalBytesVerified, fileLen);
+                                    }
+
+                                    if (!string.Equals(actualHash, item.Hash, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        AppendLog($"BIT ROT DETECTED: {item.BackupPath}", DangerBrushColor);
+                                        corruptIds.Add(item.Id);
+                                        Interlocked.Increment(ref corruptCount);
+                                    }
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    throw;
+                                }
+                                catch (Exception ex)
+                                {
+                                    int errNum = Interlocked.Increment(ref readErrorCount);
+                                    if (errNum <= 25)
+                                    {
+                                        AppLogger.Warn("INTEGRITY", $"Could not read '{item.BackupPath}': {ex.Message}");
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            corruptIds.Add(item.Id);
+                            Interlocked.Increment(ref corruptCount);
+                            Interlocked.Increment(ref missingCount);
+                        }
+
+                        int done = Interlocked.Increment(ref checkedCount);
+                        long verifiedBytes = Interlocked.Read(ref totalBytesVerified);
+                        ReportUi(displayPhysicalPath, fileName, done, verifiedBytes, force: done == 1 || done == total);
+                        MaybeLogProgress(done, verifiedBytes, fileName);
+                    });
+            }
+            finally
+            {
+                if (!corruptIds.IsEmpty)
+                {
+                    catalog.MarkVersionsCorrupted(corruptIds);
+                }
+
+                AppLogger.Info(
+                    "INTEGRITY",
+                    $"Integrity check ended: {checkedCount:N0}/{total:N0} files verified ({FormatBytes(totalBytesVerified)}), {corruptCount:N0} corrupt/missing ({missingCount:N0} missing), {readErrorCount:N0} read errors in {totalSw.Elapsed:hh\\:mm\\:ss}.");
+            }
+
+            if (!Dispatcher.HasShutdownStarted)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    PrgBar.Value = total;
+                    CurrentFilePath = null;
+                    TxtProgressDetails.Text = $"Verified {total:N0} files ({FormatBytes(totalBytesVerified)})";
+                });
             }
 
             return corruptCount;
@@ -1944,14 +2152,17 @@ namespace xBackup
             string level = color == DangerBrushColor ? "ERROR" : color == AccentBrightBrush ? "WARN" : "INFO";
             AppLogger.Write(level, "ENGINE", message);
 
-            Dispatcher.Invoke(() =>
+            if (!Dispatcher.HasShutdownStarted)
             {
-                Run run = new($"[{DateTime.Now:HH:mm:ss}] {message}\n") { Foreground = color };
-                Paragraph para = new(run) { Margin = new Thickness(0), LineHeight = 16 };
-                RtbLog.Document.Blocks.Add(para);
-                if (RtbLog.Document.Blocks.Count > 1200) RtbLog.Document.Blocks.Remove(RtbLog.Document.Blocks.FirstBlock);
-                LogScrollViewer.ScrollToEnd();
-            });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    Run run = new($"[{DateTime.Now:HH:mm:ss}] {message}\n") { Foreground = color };
+                    Paragraph para = new(run) { Margin = new Thickness(0), LineHeight = 16 };
+                    RtbLog.Document.Blocks.Add(para);
+                    if (RtbLog.Document.Blocks.Count > 1200) RtbLog.Document.Blocks.Remove(RtbLog.Document.Blocks.FirstBlock);
+                    LogScrollViewer.ScrollToEnd();
+                });
+            }
         }
     }
 }
