@@ -99,7 +99,7 @@ namespace xBackup
             public double Left { get; set; } = -1;
             public double Top { get; set; } = -1;
             public double Width { get; set; } = 1040;
-            public double Height { get; set; } = 680;
+            public double Height { get; set; } = 620;
             public bool IsMaximized { get; set; } = false;
             public string DestinationRoot { get; set; } = string.Empty;
             public int ContainerSizeGb { get; set; } = 200;
@@ -137,6 +137,7 @@ namespace xBackup
         {
             base.OnSourceInitialized(e);
             DwmThemeHelper.ApplyDarkWindowChrome(this);
+            DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: WindowStartupLocation == WindowStartupLocation.CenterScreen);
         }
 
         // =========================================================================
@@ -263,11 +264,12 @@ namespace xBackup
                             data.Left + 100 < SystemParameters.VirtualScreenWidth &&
                             data.Top + 100 < SystemParameters.VirtualScreenHeight)
                         {
+                            var wa = SystemParameters.WorkArea;
                             WindowStartupLocation = WindowStartupLocation.Manual;
-                            Left = data.Left;
-                            Top = data.Top;
-                            Width = Math.Max(880, data.Width);
-                            Height = Math.Max(580, data.Height);
+                            Width = Math.Clamp(data.Width, 860, Math.Max(860, wa.Width - 16));
+                            Height = Math.Clamp(data.Height, 520, Math.Max(520, wa.Height - 16));
+                            Left = Math.Clamp(data.Left, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 8));
+                            Top = Math.Clamp(data.Top, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - Height - 8));
                             return;
                         }
                     }
@@ -406,6 +408,7 @@ namespace xBackup
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            DwmThemeHelper.ClampToWorkArea(this);
             try
             {
                 _notifyIcon = (H.NotifyIcon.TaskbarIcon)FindResource("NotifyIcon");
@@ -1552,7 +1555,7 @@ namespace xBackup
                     {
                         if (!seenFilesIds.Contains(f.Id))
                         {
-                            bool inScope = GlobalExclusions.SelectedDrives.Any(d => f.SourcePath.StartsWith(d, StringComparison.OrdinalIgnoreCase));
+                            bool inScope = GlobalExclusions.IsPathIncluded(f.SourcePath);
                             if (inScope && !IsPathExcluded(f.SourcePath))
                             {
                                 var lastV = catalog.GetLatestVersion(f.Id);
@@ -2225,7 +2228,7 @@ namespace xBackup
         // =========================================================================
         // FILE DISCOVERY & HELPERS
         // =========================================================================
-        private void DiscoverFilesRecursively(string currentDir, List<string> files, ref long scannedCount, CancellationToken cancellationToken)
+        private void DiscoverFilesRecursively(string currentDir, List<string> files, ref long scannedCount, CancellationToken cancellationToken, bool ancestorFullyIncluded = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -2234,7 +2237,18 @@ namespace xBackup
             }
             catch { return; }
 
-            if (IsPathExcluded(currentDir, isDirectory: true)) return;
+            if (GlobalExclusions.IsDefaultExcluded(currentDir, isDirectory: true)) return;
+
+            bool isFullyIncluded = ancestorFullyIncluded || GlobalExclusions.IsExactPathIncluded(currentDir);
+            bool hasIncludedChildren = !isFullyIncluded && GlobalExclusions.HasIncludedChildren(currentDir);
+
+            // Smart scope pruning:
+            // - Fully selected folder (isFullyIncluded): all new/existing files & subfolders are auto-included.
+            // - Partially selected folder (hasIncludedChildren): only explicitly selected children are traversed;
+            //   brand-new sibling files/folders are NOT auto-added.
+            // - Unselected folder: skip the entire branch immediately without scanning disk.
+            if (!isFullyIncluded && !hasIncludedChildren) return;
+            if (isFullyIncluded && GlobalExclusions.IsCustomExcluded(currentDir)) return;
 
             try
             {
@@ -2249,7 +2263,9 @@ namespace xBackup
                         if (fi.Attributes.HasFlag(FileAttributes.System)) continue;
                     }
                     catch { continue; }
-                    if (!IsPathExcluded(f, isDirectory: false)) files.Add(f);
+
+                    bool fileIncluded = isFullyIncluded || GlobalExclusions.IsExactPathIncluded(f);
+                    if (fileIncluded && !IsPathExcluded(f, isDirectory: false)) files.Add(f);
                 }
             }
             catch (Exception dirEx)
@@ -2263,7 +2279,7 @@ namespace xBackup
             {
                 foreach (var d in Directory.GetDirectories(currentDir))
                 {
-                    DiscoverFilesRecursively(d, files, ref scannedCount, cancellationToken);
+                    DiscoverFilesRecursively(d, files, ref scannedCount, cancellationToken, isFullyIncluded);
                 }
             }
             catch (Exception subEx)

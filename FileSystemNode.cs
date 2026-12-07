@@ -3,18 +3,36 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Media;
 
 namespace xBackup
 {
     public class FileSystemNode : INotifyPropertyChanged
     {
+        private static readonly SolidColorBrush FolderBrush = CreateFrozenBrush(220, 202, 170);
+        private static readonly SolidColorBrush FileBrush = CreateFrozenBrush(212, 212, 212);
+        private static readonly SolidColorBrush AutoExcludedBrush = CreateFrozenBrush(113, 113, 122);
+
+        private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+        {
+            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            brush.Freeze();
+            return brush;
+        }
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        private static extern int StrCmpLogicalW(string psz1, string psz2);
+
         private bool? _isChecked = true;
         private bool _isExpanded = false;
 
         public string Name { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
         public bool IsDirectory { get; set; }
+        public bool IsAutoExcluded { get; private set; }
+        public bool IsSelectable => !IsAutoExcluded;
+        public string? StatusToolTip => IsAutoExcluded ? "Automatically excluded system or cache path" : null;
         public ObservableCollection<FileSystemNode> Children { get; set; } = new ObservableCollection<FileSystemNode>();
         public FileSystemNode? Parent { get; set; }
 
@@ -41,10 +59,20 @@ namespace xBackup
             }
         }
 
-        public Brush ForegroundBrush => IsDirectory ? new SolidColorBrush(Color.FromRgb(220, 202, 170)) : new SolidColorBrush(Color.FromRgb(212, 212, 212));
+        public Brush ForegroundBrush => IsAutoExcluded ? AutoExcludedBrush : (IsDirectory ? FolderBrush : FileBrush);
 
         public void SetIsChecked(bool? value, bool updateChildren, bool updateParent)
         {
+            if (IsAutoExcluded)
+            {
+                if (_isChecked != false)
+                {
+                    _isChecked = false;
+                    OnPropertyChanged(nameof(IsChecked));
+                }
+                return;
+            }
+
             if (_isChecked == value) return;
             _isChecked = value;
             OnPropertyChanged(nameof(IsChecked));
@@ -53,7 +81,7 @@ namespace xBackup
             {
                 foreach (var child in Children)
                 {
-                    if (child.Name != "Loading...")
+                    if (child.Name != "Loading..." && !child.IsAutoExcluded)
                     {
                         child.SetIsChecked(_isChecked, true, false);
                     }
@@ -76,7 +104,10 @@ namespace xBackup
             bool first = true;
             foreach (var child in Children)
             {
-                if (child.Name == "Loading...") continue;
+                // Auto-excluded system/cache entries (e.g. $RECYCLE.BIN, bin, obj) do not downgrade
+                // an otherwise fully selected parent folder to partial/indeterminate.
+                if (child.Name == "Loading..." || child.IsAutoExcluded) continue;
+
                 if (first)
                 {
                     state = child.IsChecked;
@@ -105,8 +136,10 @@ namespace xBackup
                 {
                     DirectoryInfo di = new DirectoryInfo(FullPath);
 
-                    // Load Directories
-                    foreach (var dirInfo in di.GetDirectories())
+                    // Load Directories (Windows Explorer natural sort, folders first)
+                    var dirs = di.GetDirectories();
+                    Array.Sort(dirs, (a, b) => StrCmpLogicalW(a.Name, b.Name));
+                    foreach (var dirInfo in dirs)
                     {
                         var child = new FileSystemNode
                         {
@@ -123,8 +156,10 @@ namespace xBackup
                         Children.Add(child);
                     }
 
-                    // Load Files
-                    foreach (var fileInfo in di.GetFiles())
+                    // Load Files (Windows Explorer natural sort, files below folders)
+                    var files = di.GetFiles();
+                    Array.Sort(files, (a, b) => StrCmpLogicalW(a.Name, b.Name));
+                    foreach (var fileInfo in files)
                     {
                         var child = new FileSystemNode
                         {
@@ -157,68 +192,43 @@ namespace xBackup
 
         public void InitializeState()
         {
-            string lower = FullPath.ToLowerInvariant();
-
-            // 1. Check if explicitly custom excluded
-            if (GlobalExclusions.CustomExcludedPaths.Contains(lower))
-            {
-                _isChecked = false;
-                return;
-            }
-
-            // 2. Drive Roots are checked if in SelectedDrives
-            if (FullPath.Length <= 3 && FullPath.Contains(":\\"))
-            {
-                bool isSelected = GlobalExclusions.SelectedDrives.Contains(FullPath.ToUpperInvariant());
-                if (isSelected && GlobalExclusions.HasCustomExcludedChildren(FullPath))
-                {
-                    _isChecked = null;
-                }
-                else
-                {
-                    _isChecked = isSelected;
-                }
-                return;
-            }
-
-            // 3. Default exclusions (Windows, Program Files, etc.)
+            // 1. Default system/cache exclusions (always excluded automatically)
             if (GlobalExclusions.IsDefaultExcluded(FullPath, IsDirectory))
             {
+                IsAutoExcluded = true;
                 _isChecked = false;
                 return;
             }
 
-            // 4. Special cases for C: drive default inclusions
-            if (lower.StartsWith("c:\\users") || lower.Equals("c:\\programdata"))
-            {
-                if (GlobalExclusions.HasCustomExcludedChildren(FullPath))
-                {
-                    _isChecked = null;
-                }
-                else
-                {
-                    _isChecked = true;
-                }
-                return;
-            }
-
-            // 5. Otherwise inherit from parent
+            // 2. If parent is explicitly fully checked or fully unchecked (including unsaved UI toggles),
+            // inherit directly so newly created files/folders under a fully selected parent are included.
             if (Parent != null)
             {
-                // Fix: If the parent is Indeterminate (null), it means some parts of the parent are excluded.
-                // However, a newly loaded child should default to 'true' (Included) unless it's explicitly in the exclusion list.
-                // This prevents the 'Indeterminate' state of the Drive Root (caused by Windows/Program Files exclusions)
-                // from cascading down to every other folder on the drive.
-                bool? parentState = Parent.IsChecked ?? true;
+                if (Parent.IsChecked == true)
+                {
+                    _isChecked = true;
+                    return;
+                }
+                if (Parent.IsChecked == false)
+                {
+                    _isChecked = false;
+                    return;
+                }
+            }
 
-                if (parentState == true && GlobalExclusions.HasCustomExcludedChildren(FullPath))
-                {
-                    _isChecked = null;
-                }
-                else
-                {
-                    _isChecked = parentState;
-                }
+            // 3. Drive roots and children of partially selected (indeterminate) parents:
+            // consult smart IncludedPaths scope state.
+            if (GlobalExclusions.IsPathIncluded(FullPath))
+            {
+                _isChecked = true;
+            }
+            else if (IsDirectory && GlobalExclusions.HasIncludedChildren(FullPath))
+            {
+                _isChecked = null;
+            }
+            else
+            {
+                _isChecked = false;
             }
         }
 

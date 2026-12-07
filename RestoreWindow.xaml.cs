@@ -32,6 +32,7 @@ namespace xBackup
             InitializeComponent();
             _catalog = catalog;
             _mountedDrive = mountedDrive;
+            Loaded += (_, _) => DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
             LoadSnapshots();
         }
 
@@ -39,6 +40,7 @@ namespace xBackup
         {
             base.OnSourceInitialized(e);
             DwmThemeHelper.ApplyDarkWindowChrome(this);
+            DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
         }
 
         private void LoadSnapshots()

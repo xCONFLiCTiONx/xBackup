@@ -11,6 +11,8 @@ namespace xBackup
         private static readonly object _lock = new object();
         public static HashSet<string> CustomExcludedPaths { get; } = new HashSet<string>();
         public static HashSet<string> SelectedDrives { get; } = new HashSet<string>();
+        public static HashSet<string> IncludedPaths { get; } = new HashSet<string>();
+        private static readonly HashSet<string> _includedAncestors = new HashSet<string>();
 
         // Drive-root-only OS/system folders (matched ONLY at depth 1, e.g. C:\Windows, never E:\proj\scripts\windows)
         private static readonly HashSet<string> _excludedRootFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -63,15 +65,122 @@ namespace xBackup
             return Path.Combine(folder, fileName);
         }
 
+        public static string NormalizePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string p = path.Trim().ToLowerInvariant().Replace('/', '\\');
+            if (p.Length > 3)
+            {
+                p = p.TrimEnd('\\');
+            }
+            else if (p.Length == 2 && p[1] == ':')
+            {
+                p += "\\";
+            }
+            return p;
+        }
+
+        private static void RebuildIncludedAncestorsLocked()
+        {
+            _includedAncestors.Clear();
+            foreach (var path in IncludedPaths)
+            {
+                try
+                {
+                    string? parent = Path.GetDirectoryName(path);
+                    while (!string.IsNullOrEmpty(parent))
+                    {
+                        string normParent = NormalizePath(parent);
+                        if (!_includedAncestors.Add(normParent)) break;
+                        parent = Path.GetDirectoryName(normParent);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static bool HasNonDefaultCustomExcludedChildrenLocked(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string prefix = NormalizePath(path);
+            if (!prefix.EndsWith("\\")) prefix += "\\";
+
+            foreach (var p in CustomExcludedPaths)
+            {
+                if (p.StartsWith(prefix, StringComparison.Ordinal) &&
+                    !IsDefaultExcluded(p, isDirectory: true) &&
+                    !IsDefaultExcluded(p, isDirectory: false))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void MigrateDirectoryLocked(string dirPath)
+        {
+            string norm = NormalizePath(dirPath);
+            if (string.IsNullOrEmpty(norm)) return;
+            if (CustomExcludedPaths.Contains(norm) || IsDefaultExcluded(dirPath, isDirectory: true)) return;
+
+            try
+            {
+                if (new DirectoryInfo(dirPath).Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+            }
+            catch { return; }
+
+            // If no non-default custom exclusions exist under this folder, it is FULLY selected.
+            if (!HasNonDefaultCustomExcludedChildrenLocked(dirPath))
+            {
+                IncludedPaths.Add(norm);
+                return;
+            }
+
+            // Partially selected folder: include only currently non-excluded children so future
+            // new items added directly inside this partial folder are NOT auto-included.
+            try
+            {
+                foreach (var file in Directory.GetFiles(dirPath))
+                {
+                    try
+                    {
+                        var fi = new FileInfo(file);
+                        if (fi.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                        if (fi.Attributes.HasFlag(FileAttributes.System)) continue;
+                    }
+                    catch { continue; }
+
+                    string normFile = NormalizePath(file);
+                    if (!CustomExcludedPaths.Contains(normFile) && !IsDefaultExcluded(file, isDirectory: false))
+                    {
+                        IncludedPaths.Add(normFile);
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (var subDir in Directory.GetDirectories(dirPath))
+                {
+                    MigrateDirectoryLocked(subDir);
+                }
+            }
+            catch { }
+        }
+
         public static void Load()
         {
+            bool shouldPersistMigrated = false;
+
             lock (_lock)
             {
                 try
                 {
                     // Load Exclusions
                     string exclusionPath = GetConfigFilePath("custom_exclusions.json");
-                    if (File.Exists(exclusionPath))
+                    bool hasLegacyConfig = File.Exists(exclusionPath);
+                    if (hasLegacyConfig)
                     {
                         string json = File.ReadAllText(exclusionPath);
                         var list = JsonSerializer.Deserialize<List<string>>(json);
@@ -80,9 +189,10 @@ namespace xBackup
                         {
                             foreach (var item in list)
                             {
-                                if (!string.IsNullOrWhiteSpace(item))
+                                string norm = NormalizePath(item);
+                                if (!string.IsNullOrEmpty(norm))
                                 {
-                                    CustomExcludedPaths.Add(item.Trim().ToLowerInvariant().Replace('/', '\\'));
+                                    CustomExcludedPaths.Add(norm);
                                 }
                             }
                         }
@@ -93,13 +203,15 @@ namespace xBackup
                     SelectedDrives.Clear();
                     if (File.Exists(drivesPath))
                     {
+                        hasLegacyConfig = true;
                         string json = File.ReadAllText(drivesPath);
                         var list = JsonSerializer.Deserialize<List<string>>(json);
                         if (list != null)
                         {
                             foreach (var drive in list)
                             {
-                                SelectedDrives.Add(drive.ToUpperInvariant());
+                                if (!string.IsNullOrWhiteSpace(drive))
+                                    SelectedDrives.Add(drive.Trim().ToUpperInvariant());
                             }
                         }
                     }
@@ -107,6 +219,47 @@ namespace xBackup
                     {
                         // Default to C: if nothing saved
                         SelectedDrives.Add("C:\\");
+                    }
+
+                    // Load Smart Included Paths (fully selected roots/files)
+                    string includedPath = GetConfigFilePath("included_paths.json");
+                    IncludedPaths.Clear();
+                    if (File.Exists(includedPath))
+                    {
+                        string json = File.ReadAllText(includedPath);
+                        var list = JsonSerializer.Deserialize<List<string>>(json);
+                        if (list != null)
+                        {
+                            foreach (var item in list)
+                            {
+                                string norm = NormalizePath(item);
+                                if (!string.IsNullOrEmpty(norm))
+                                {
+                                    IncludedPaths.Add(norm);
+                                }
+                            }
+                        }
+                        RebuildIncludedAncestorsLocked();
+                    }
+                    else if (hasLegacyConfig)
+                    {
+                        // One-time smart migration from legacy exclusion-only config
+                        foreach (var drive in SelectedDrives)
+                        {
+                            if (Directory.Exists(drive))
+                            {
+                                MigrateDirectoryLocked(drive);
+                            }
+                        }
+                        RebuildIncludedAncestorsLocked();
+                        shouldPersistMigrated = true;
+                    }
+                    else
+                    {
+                        // Fresh install defaults: C:\Users and C:\ProgramData fully selected
+                        IncludedPaths.Add(@"c:\users");
+                        IncludedPaths.Add(@"c:\programdata");
+                        RebuildIncludedAncestorsLocked();
                     }
 
                     // Load Retention Days setting
@@ -123,25 +276,43 @@ namespace xBackup
                 }
                 catch { }
             }
+
+            if (shouldPersistMigrated)
+            {
+                Save();
+            }
         }
 
-        public static void UpdateSettings(IEnumerable<string> exclusions, IEnumerable<string> drives, int retentionDays)
+        public static void UpdateSettings(IEnumerable<string> includedPaths, IEnumerable<string> exclusions, IEnumerable<string> drives, int retentionDays)
         {
             lock (_lock)
             {
+                IncludedPaths.Clear();
+                foreach (var path in includedPaths)
+                {
+                    string norm = NormalizePath(path);
+                    if (!string.IsNullOrEmpty(norm))
+                    {
+                        IncludedPaths.Add(norm);
+                    }
+                }
+                RebuildIncludedAncestorsLocked();
+
                 CustomExcludedPaths.Clear();
                 foreach (var path in exclusions)
                 {
-                    if (!string.IsNullOrWhiteSpace(path))
+                    string norm = NormalizePath(path);
+                    if (!string.IsNullOrEmpty(norm) && !IsDefaultExcluded(norm, isDirectory: true) && !IsDefaultExcluded(norm, isDirectory: false))
                     {
-                        CustomExcludedPaths.Add(path.Trim().ToLowerInvariant().Replace('/', '\\'));
+                        CustomExcludedPaths.Add(norm);
                     }
                 }
 
                 SelectedDrives.Clear();
                 foreach (var drive in drives)
                 {
-                    SelectedDrives.Add(drive.ToUpperInvariant());
+                    if (!string.IsNullOrWhiteSpace(drive))
+                        SelectedDrives.Add(drive.Trim().ToUpperInvariant());
                 }
 
                 if (retentionDays > 0)
@@ -158,15 +329,21 @@ namespace xBackup
             {
                 try
                 {
+                    // Save Smart Included Paths
+                    string includedPath = GetConfigFilePath("included_paths.json");
+                    var inclList = IncludedPaths.OrderBy(p => p, StringComparer.Ordinal).ToList();
+                    string inclJson = JsonSerializer.Serialize(inclList, new JsonSerializerOptions { WriteIndented = true });
+                    File.WriteAllText(includedPath, inclJson);
+
                     // Save Exclusions
                     string exclusionPath = GetConfigFilePath("custom_exclusions.json");
-                    var exclList = new List<string>(CustomExcludedPaths);
+                    var exclList = CustomExcludedPaths.OrderBy(p => p, StringComparer.Ordinal).ToList();
                     string exclJson = JsonSerializer.Serialize(exclList, new JsonSerializerOptions { WriteIndented = true });
                     File.WriteAllText(exclusionPath, exclJson);
 
                     // Save Selected Drives
                     string drivesPath = GetConfigFilePath("selected_drives.json");
-                    var driveList = new List<string>(SelectedDrives);
+                    var driveList = SelectedDrives.OrderBy(p => p, StringComparer.Ordinal).ToList();
                     string driveJson = JsonSerializer.Serialize(driveList, new JsonSerializerOptions { WriteIndented = true });
                     File.WriteAllText(drivesPath, driveJson);
 
@@ -179,10 +356,67 @@ namespace xBackup
             }
         }
 
+        public static bool IsExactPathIncluded(string path)
+        {
+            string norm = NormalizePath(path);
+            if (string.IsNullOrEmpty(norm)) return false;
+            lock (_lock)
+            {
+                return IncludedPaths.Contains(norm);
+            }
+        }
+
+        public static bool IsPathIncluded(string path)
+        {
+            string norm = NormalizePath(path);
+            if (string.IsNullOrEmpty(norm)) return false;
+
+            lock (_lock)
+            {
+                if (IncludedPaths.Contains(norm)) return true;
+
+                try
+                {
+                    string? parent = Path.GetDirectoryName(norm);
+                    while (!string.IsNullOrEmpty(parent))
+                    {
+                        string normParent = NormalizePath(parent);
+                        if (IncludedPaths.Contains(normParent)) return true;
+                        parent = Path.GetDirectoryName(normParent);
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        public static bool HasIncludedChildren(string path)
+        {
+            string norm = NormalizePath(path);
+            if (string.IsNullOrEmpty(norm)) return false;
+
+            lock (_lock)
+            {
+                return _includedAncestors.Contains(norm);
+            }
+        }
+
+        public static List<string> GetIncludedPathsUnderPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return new List<string>();
+            string prefix = NormalizePath(path);
+            if (!prefix.EndsWith("\\")) prefix += "\\";
+
+            lock (_lock)
+            {
+                return IncludedPaths.Where(p => p.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            }
+        }
+
         public static bool IsCustomExcluded(string lowerPath)
         {
-            if (string.IsNullOrEmpty(lowerPath)) return false;
-            string normalized = lowerPath.ToLowerInvariant().Replace('/', '\\');
+            string normalized = NormalizePath(lowerPath);
+            if (string.IsNullOrEmpty(normalized)) return false;
 
             lock (_lock)
             {
@@ -193,8 +427,9 @@ namespace xBackup
                     string? parent = Path.GetDirectoryName(normalized);
                     while (!string.IsNullOrEmpty(parent))
                     {
-                        if (CustomExcludedPaths.Contains(parent)) return true;
-                        parent = Path.GetDirectoryName(parent);
+                        string normParent = NormalizePath(parent);
+                        if (CustomExcludedPaths.Contains(normParent)) return true;
+                        parent = Path.GetDirectoryName(normParent);
                     }
                 }
                 catch { }
@@ -206,24 +441,24 @@ namespace xBackup
         public static bool HasCustomExcludedChildren(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
-            string prefix = path.ToLowerInvariant().Replace('/', '\\');
+            string prefix = NormalizePath(path);
             if (!prefix.EndsWith("\\")) prefix += "\\";
 
             lock (_lock)
             {
-                return CustomExcludedPaths.Any(p => p.StartsWith(prefix));
+                return CustomExcludedPaths.Any(p => p.StartsWith(prefix, StringComparison.Ordinal));
             }
         }
 
         public static List<string> GetExclusionsUnderPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return new List<string>();
-            string prefix = path.ToLowerInvariant().Replace('/', '\\');
+            string prefix = NormalizePath(path);
             if (!prefix.EndsWith("\\")) prefix += "\\";
 
             lock (_lock)
             {
-                return CustomExcludedPaths.Where(p => p.StartsWith(prefix)).ToList();
+                return CustomExcludedPaths.Where(p => p.StartsWith(prefix, StringComparison.Ordinal)).ToList();
             }
         }
 

@@ -51,8 +51,9 @@ namespace xBackup
             SourceInitialized += (_, _) =>
             {
                 DwmThemeHelper.ApplyDarkWindowChrome(this);
-                ClampToWorkArea();
+                DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
             };
+            Loaded += (_, _) => DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
 
             KeyDown += (_, e) =>
             {
@@ -69,17 +70,6 @@ namespace xBackup
             };
 
             Content = BuildContent(message, buttons, icon);
-        }
-
-        private void ClampToWorkArea()
-        {
-            var wa = SystemParameters.WorkArea;
-            if (Width > wa.Width - 16) Width = wa.Width - 16;
-            if (ActualHeight > wa.Height - 16) Height = wa.Height - 16;
-            if (Left < wa.Left) Left = wa.Left + 8;
-            if (Top < wa.Top) Top = wa.Top + 8;
-            if (Left + Width > wa.Right) Left = Math.Max(wa.Left, wa.Right - Width - 8);
-            if (Top + ActualHeight > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - ActualHeight - 8);
         }
 
         private UIElement BuildContent(string message, MessageBoxButton buttons, MessageBoxImage icon)

@@ -10,6 +10,7 @@ namespace xBackup
         public SettingsWindow()
         {
             InitializeComponent();
+            Loaded += (_, _) => DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
             LoadRootNodes();
             TxtRetentionDays.Text = GlobalExclusions.RetentionDays.ToString();
         }
@@ -18,6 +19,7 @@ namespace xBackup
         {
             base.OnSourceInitialized(e);
             DwmThemeHelper.ApplyDarkWindowChrome(this);
+            DwmThemeHelper.ClampToWorkArea(this, centerInOwnerOrWorkArea: true);
         }
 
         private void LoadRootNodes()
@@ -56,6 +58,7 @@ namespace xBackup
         {
             try
             {
+                var newIncludedPaths = new HashSet<string>();
                 var newExclusions = new HashSet<string>();
                 var selectedDrives = new HashSet<string>();
 
@@ -65,7 +68,7 @@ namespace xBackup
                     {
                         selectedDrives.Add(rootNode.FullPath.ToUpperInvariant());
                     }
-                    CollectExclusionsFromNode(rootNode, newExclusions);
+                    CollectScopesFromNode(rootNode, newIncludedPaths, newExclusions);
                 }
 
                 // Update the global list and persist to json config cache
@@ -76,7 +79,7 @@ namespace xBackup
                     return;
                 }
 
-                GlobalExclusions.UpdateSettings(newExclusions, selectedDrives, rentDays);
+                GlobalExclusions.UpdateSettings(newIncludedPaths, newExclusions, selectedDrives, rentDays);
 
                 Close();
             }
@@ -86,21 +89,38 @@ namespace xBackup
             }
         }
 
-        private void CollectExclusionsFromNode(FileSystemNode node, HashSet<string> exclusions)
+        private void CollectScopesFromNode(FileSystemNode node, HashSet<string> includedPaths, HashSet<string> exclusions)
         {
-            if (node.IsChecked == false)
+            if (node.IsAutoExcluded) return;
+
+            string norm = GlobalExclusions.NormalizePath(node.FullPath);
+
+            if (node.IsChecked == true)
             {
-                exclusions.Add(node.FullPath.ToLower());
+                // Fully selected folder/file: add as an included root so all future new
+                // files and subfolders under this path are automatically backed up.
+                includedPaths.Add(norm);
                 return;
             }
 
-            // Handle Indeterminate state for unloaded nodes to prevent wiping out deep exclusions
+            if (node.IsChecked == false)
+            {
+                exclusions.Add(norm);
+                return;
+            }
+
+            // Partially selected (Indeterminate): do NOT add this folder itself to includedPaths,
+            // so future new items added directly inside it are NOT auto-included.
+            // If unloaded, preserve previously saved included roots and exclusions underneath.
             if (node.IsChecked == null && node.Children.Count == 1 && node.Children[0].Name == "Loading...")
             {
-                var existingExclusions = GlobalExclusions.GetExclusionsUnderPath(node.FullPath);
-                foreach (var excl in existingExclusions)
+                foreach (var incl in GlobalExclusions.GetIncludedPathsUnderPath(node.FullPath))
                 {
-                    exclusions.Add(excl.ToLower());
+                    includedPaths.Add(incl);
+                }
+                foreach (var excl in GlobalExclusions.GetExclusionsUnderPath(node.FullPath))
+                {
+                    exclusions.Add(excl);
                 }
                 return;
             }
@@ -109,7 +129,7 @@ namespace xBackup
             {
                 if (child.Name != "Loading...")
                 {
-                    CollectExclusionsFromNode(child, exclusions);
+                    CollectScopesFromNode(child, includedPaths, exclusions);
                 }
             }
         }
