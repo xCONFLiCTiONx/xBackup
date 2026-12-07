@@ -43,7 +43,7 @@ namespace xBackup
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to initialize drive tree: {ex.Message}", "Initialization Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"Failed to initialize drive tree: {ex.Message}", "Initialization Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -72,7 +72,7 @@ namespace xBackup
                 int rentDays = 90;
                 if (!int.TryParse(TxtRetentionDays.Text, out rentDays) || rentDays <= 0)
                 {
-                    MessageBox.Show("Please enter a valid number of days for history retention (minimum 1).", "Invalid Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    DarkMessageBox.Show("Please enter a valid number of days for history retention (minimum 1).", "Invalid Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
@@ -82,7 +82,7 @@ namespace xBackup
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error saving exclusions: {ex.Message}", "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"Error saving exclusions: {ex.Message}", "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 

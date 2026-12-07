@@ -117,7 +117,7 @@ namespace xBackup
             {
                 Dispatcher.Invoke(() =>
                 {
-                    MessageBox.Show($"Failed to load file tree: {ex.Message}\n\nPlease try selecting the snapshot again.", "Load Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                    DarkMessageBox.Show($"Failed to load file tree: {ex.Message}\n\nPlease try selecting the snapshot again.", "Load Error", MessageBoxButton.OK, MessageBoxImage.Error);
                     TxtNoData.Text = "Error loading files. Please retry.";
                     TxtNoData.Visibility = Visibility.Visible;
                 });
@@ -291,7 +291,7 @@ namespace xBackup
         {
             if (RbSelectiveRestore.IsChecked == true && string.IsNullOrWhiteSpace(TxtDestPath.Text))
             {
-                MessageBox.Show("Please select a destination folder for selective restore.", "Destination Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show("Please select a destination folder for selective restore.", "Destination Required", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -301,7 +301,7 @@ namespace xBackup
 
             if (FullRestore)
             {
-                var result = MessageBox.Show(
+                var result = DarkMessageBox.Show(
                     "You are about to restore files to their ORIGINAL locations. Existing files may be overwritten.\n\nContinue?",
                     "Confirm Full Restore",
                     MessageBoxButton.YesNo,
@@ -322,7 +322,7 @@ namespace xBackup
 
             if (SelectedNodes.Count == 0)
             {
-                MessageBox.Show("No files selected for restore.", "Selection Empty", MessageBoxButton.OK, MessageBoxImage.Information);
+                DarkMessageBox.Show("No files selected for restore.", "Selection Empty", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 

@@ -584,7 +584,7 @@ namespace xBackup
                 Show();
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 Activate();
-                var res = MessageBox.Show(
+                var res = DarkMessageBox.Show(
                     this,
                     "A backup or verification job is actively running.\n\nStop the operation, verify containers are dismounted, and exit?",
                     "Confirm Exit",
@@ -723,7 +723,7 @@ namespace xBackup
             bool resume = false;
             if (checkpoint != null && checkpoint.DestinationRoot == _destinationRoot)
             {
-                var result = MessageBox.Show(
+                var result = DarkMessageBox.Show(
                     $"An interrupted backup from {checkpoint.Timestamp:g} was found.\nResume from file {checkpoint.CurrentIndex:N0} of {checkpoint.FilesToProcess.Count:N0}?",
                     "Resume Backup?",
                     MessageBoxButton.YesNo,
@@ -820,7 +820,7 @@ namespace xBackup
             {
                 var (ok, msg) = await Task.Run(() => XServerBackupEngine.TestConnection(_xServerSettings));
                 AppendLog($"[xServer SSH] {msg}", ok ? SuccessBrushColor : DangerBrushColor);
-                MessageBox.Show(msg, ok ? "SSH Connected" : "SSH Connection Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+                DarkMessageBox.Show(msg, ok ? "SSH Connected" : "SSH Connection Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
             }
             finally
             {
@@ -835,7 +835,7 @@ namespace xBackup
         {
             SyncXServerFieldsToSettings();
             AppendLog("xServer settings saved.", SuccessBrushColor);
-            MessageBox.Show("xServer clone settings have been saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkMessageBox.Show("xServer clone settings have been saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         private void BtnBrowseXServerDest_Click(object sender, RoutedEventArgs e)
@@ -887,7 +887,7 @@ namespace xBackup
             catch (Exception ex)
             {
                 AppendLog($"xServer mount/eject error: {ex.Message}", DangerBrushColor);
-                MessageBox.Show(ex.Message, "xServer Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show(ex.Message, "xServer Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
@@ -976,7 +976,7 @@ namespace xBackup
             catch (Exception ex)
             {
                 AppendLog($"Mount/Eject error: {ex.Message}", DangerBrushColor);
-                MessageBox.Show(ex.Message, "Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show(ex.Message, "Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
@@ -999,18 +999,18 @@ namespace xBackup
         {
             if (!File.Exists(vhdxPath))
             {
-                MessageBox.Show($"No existing VHDX container was found at:\n{vhdxPath}", "Container Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                DarkMessageBox.Show($"No existing VHDX container was found at:\n{vhdxPath}", "Container Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
             int currentGb = await Task.Run(() => VhdxManager.GetVhdxVirtualSizeGb(vhdxPath));
             if (currentGb > 0 && newSizeGb <= currentGb)
             {
-                MessageBox.Show($"Desired capacity ({newSizeGb} GB) must be greater than current capacity ({currentGb} GB).", "Expansion Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show($"Desired capacity ({newSizeGb} GB) must be greater than current capacity ({currentGb} GB).", "Expansion Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
-            var confirm = MessageBox.Show(
+            var confirm = DarkMessageBox.Show(
                 $"Expand {label} container from {currentGb} GB to {newSizeGb} GB?\nAll existing files will be preserved.",
                 "Confirm Container Expansion",
                 MessageBoxButton.YesNo,
@@ -1019,26 +1019,31 @@ namespace xBackup
 
             SetUiState(processing: true, statusLabel: "Expanding...");
             PrgBar.IsIndeterminate = true;
+            TxtProgressDetails.Text = $"Expanding {label} ReFS container from {currentGb} GB to {newSizeGb} GB (dismounting & resizing VHDX)...";
+            TxtProgressDetails.Foreground = AccentBrightBrush;
             try
             {
                 await Task.Run(() =>
                 {
                     VhdxManager.DismountVhdxVerified(vhdxPath, label, null);
+                    Dispatcher.Invoke(() => TxtProgressDetails.Text = $"Resizing {label} VHDX partition to {newSizeGb} GB...");
                     VhdxManager.ExpandVhdx(vhdxPath, newSizeGb);
                 });
                 int verified = await Task.Run(() => VhdxManager.GetVhdxVirtualSizeGb(vhdxPath));
                 if (verified > 0) sizeBox.Text = verified.ToString();
                 AppendLog($"{label} container expanded to {newSizeGb} GB.", SuccessBrushColor);
-                MessageBox.Show($"{label} container successfully expanded to {newSizeGb} GB!", "Expanded", MessageBoxButton.OK, MessageBoxImage.Information);
+                DarkMessageBox.Show(this, $"{label} container successfully expanded to {newSizeGb} GB!", "Expanded", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
                 AppendLog($"Container expansion failed: {ex.Message}", DangerBrushColor);
-                MessageBox.Show($"Failed to expand container:\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show(this, $"Failed to expand container:\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
                 PrgBar.IsIndeterminate = false;
+                TxtProgressDetails.Text = "Ready";
+                TxtProgressDetails.Foreground = MutedBrushColor;
                 SetUiState(processing: false);
                 _ = Task.Run(RefreshAllMountStatuses);
             }
@@ -1070,7 +1075,7 @@ namespace xBackup
             {
                 if (!TaskSchedulerHelper.IsRunningAsAdmin())
                 {
-                    MessageBox.Show("Administrator privileges are required to register scheduled tasks.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    DarkMessageBox.Show("Administrator privileges are required to register scheduled tasks.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
                 bool ok = TaskSchedulerHelper.CreateDailyBackupTask();
@@ -1083,7 +1088,7 @@ namespace xBackup
         {
             if (!TaskSchedulerHelper.IsRunningAsAdmin())
             {
-                MessageBox.Show("Administrator privileges are required.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show("Administrator privileges are required.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             bool ok = TaskSchedulerHelper.CreateDailyBackupTask();
@@ -1202,14 +1207,14 @@ namespace xBackup
             catch (Exception ex)
             {
                 AppendLog($"Mount failure: {ex.Message}", DangerBrushColor);
-                MessageBox.Show($"Failed to mount backup drive: {ex.Message}", "Mount Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"Failed to mount backup drive: {ex.Message}", "Mount Error", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
             string dbPath = Path.Combine(mountedDrive, "BackupCatalog.db");
             if (!File.Exists(dbPath))
             {
-                MessageBox.Show("Backup catalog not found in the storage container.", "Restore Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show("Backup catalog not found in the storage container.", "Restore Error", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
@@ -1230,7 +1235,7 @@ namespace xBackup
             catch (Exception ex)
             {
                 AppendLog($"Restore failed: {ex.Message}", DangerBrushColor);
-                MessageBox.Show($"Could not initialize restore: {ex.Message}", "Restore Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"Could not initialize restore: {ex.Message}", "Restore Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
@@ -1911,7 +1916,7 @@ namespace xBackup
             string vhdxPath = Path.Combine(destRoot, "BackupDev.vhdx");
             if (!File.Exists(vhdxPath))
             {
-                MessageBox.Show($"Backup container not found at:\n{vhdxPath}", "Container Missing", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show($"Backup container not found at:\n{vhdxPath}", "Container Missing", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 

@@ -39,7 +39,7 @@ namespace xBackup
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show($"xBackup requires Administrator privileges to mount and manage VHDX backup containers.\n\n{ex.Message}", "Administrator Privileges Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        DarkMessageBox.Show($"xBackup requires Administrator privileges to mount and manage VHDX backup containers.\n\n{ex.Message}", "Administrator Privileges Required", MessageBoxButton.OK, MessageBoxImage.Warning);
                     }
                     Current.Shutdown();
                     return;
@@ -51,7 +51,7 @@ namespace xBackup
             if (!isNewInstance)
             {
                 // Already active instance on system
-                MessageBox.Show("Another instance of the Personal Backup Engine is already running.", "Engine Active", MessageBoxButton.OK, MessageBoxImage.Information);
+                DarkMessageBox.Show("Another instance of the Personal Backup Engine is already running.", "Engine Active", MessageBoxButton.OK, MessageBoxImage.Information);
                 Current.Shutdown();
                 return;
             }
@@ -60,13 +60,13 @@ namespace xBackup
             {
                 var ex = args.ExceptionObject as Exception;
                 LogCrash("AppDomain", ex);
-                MessageBox.Show($"FATAL APP DOMAIN CRASH: {ex?.Message}\n\nStack Trace:\n{ex?.StackTrace}", "Fatal Exception Caught", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"FATAL APP DOMAIN CRASH: {ex?.Message}\n\nStack Trace:\n{ex?.StackTrace}", "Fatal Exception Caught", MessageBoxButton.OK, MessageBoxImage.Error);
             };
 
             Current.DispatcherUnhandledException += (s, args) =>
             {
                 LogCrash("Dispatcher", args.Exception);
-                MessageBox.Show($"FATAL UI DISPATCHER CRASH: {args.Exception.Message}\n\nStack Trace:\n{args.Exception.StackTrace}", "Fatal Exception Caught", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show($"FATAL UI DISPATCHER CRASH: {args.Exception.Message}\n\nStack Trace:\n{args.Exception.StackTrace}", "Fatal Exception Caught", MessageBoxButton.OK, MessageBoxImage.Error);
                 args.Handled = true;
             };
 
