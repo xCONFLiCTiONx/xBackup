@@ -23,7 +23,7 @@ namespace xBackup
         private static readonly HashSet<string> _excludedFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "node_modules", ".vs", ".idea", "target", "bin", "obj", "build",
-            "inetcache", "webcache", "dxcache", "d3dscache", "crashrpt", "_cache", "cache",
+            "inetcache", "webcache", "dxcache", "d3dscache", "crashrpt", "_cache", "cache", "cache2",
             "cacheddata", "code cache", "gpucache", "assetcache"
         };
 

@@ -732,6 +732,35 @@ namespace xBackup
             }
         }
 
+        public List<Snapshot> GetFailedSnapshots(bool includeRunning = false)
+        {
+            return RunWithRetry(() =>
+            {
+                var list = new List<Snapshot>();
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = includeRunning
+                        ? "SELECT Id, SnapshotDate, StartedUtc, CompletedUtc, Status FROM Snapshots WHERE Status IN ('Failed', 'Running') ORDER BY Id ASC"
+                        : "SELECT Id, SnapshotDate, StartedUtc, CompletedUtc, Status FROM Snapshots WHERE Status = 'Failed' ORDER BY Id ASC";
+                    using (var reader = command.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            list.Add(new Snapshot
+                            {
+                                Id = reader.GetInt32(0),
+                                SnapshotDate = DateTime.Parse(reader.GetString(1)),
+                                StartedUtc = DateTime.Parse(reader.GetString(2)),
+                                CompletedUtc = reader.IsDBNull(3) ? null : DateTime.Parse(reader.GetString(3)),
+                                Status = Enum.Parse<SnapshotStatus>(reader.GetString(4))
+                            });
+                        }
+                    }
+                }
+                return list;
+            });
+        }
+
         public string? GetMetadata(string key)
         {
             return RunWithRetry(() =>

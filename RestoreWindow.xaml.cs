@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -182,7 +183,64 @@ namespace xBackup
                 }
             }
 
-            return rootNodes.Values.OrderBy(n => n.Name).ToList();
+            var sortedRoots = rootNodes.Values.ToList();
+            sortedRoots.Sort(ExplorerNodeComparer.Instance);
+            SortChildrenRecursively(sortedRoots);
+            return sortedRoots;
+        }
+
+        private static void SortChildrenRecursively(IEnumerable<RestoreNode> roots)
+        {
+            var stack = new Stack<RestoreNode>(roots);
+            while (stack.Count > 0)
+            {
+                var node = stack.Pop();
+                if (node.Children.Count == 0) continue;
+
+                if (node.Children.Count > 1)
+                {
+                    var sorted = new List<RestoreNode>(node.Children);
+                    sorted.Sort(ExplorerNodeComparer.Instance);
+                    node.Children.Clear();
+                    foreach (var child in sorted)
+                    {
+                        node.Children.Add(child);
+                    }
+                }
+
+                foreach (var child in node.Children)
+                {
+                    if (child.IsDirectory && child.Children.Count > 0)
+                    {
+                        stack.Push(child);
+                    }
+                }
+            }
+        }
+
+        private sealed class ExplorerNodeComparer : IComparer<RestoreNode>
+        {
+            public static readonly ExplorerNodeComparer Instance = new();
+
+            [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+            private static extern int StrCmpLogicalW(string psz1, string psz2);
+
+            public int Compare(RestoreNode? x, RestoreNode? y)
+            {
+                if (ReferenceEquals(x, y)) return 0;
+                if (x is null) return -1;
+                if (y is null) return 1;
+
+                // Folders first, files second (exact Windows Explorer behavior)
+                int dirCompare = y.IsDirectory.CompareTo(x.IsDirectory);
+                if (dirCompare != 0) return dirCompare;
+
+                // Natural alphabetical sort identical to Windows Explorer
+                int nameCompare = StrCmpLogicalW(x.Name, y.Name);
+                if (nameCompare != 0) return nameCompare;
+
+                return StringComparer.OrdinalIgnoreCase.Compare(x.Name, y.Name);
+            }
         }
 
         private void RbRestoreMode_Changed(object sender, RoutedEventArgs e)

@@ -65,6 +65,7 @@ namespace xBackup
         private readonly bool _isSilentMode = false;
 
         private H.NotifyIcon.TaskbarIcon? _notifyIcon;
+        private System.Drawing.Icon? _trayIcon;
         private readonly List<string> _errorDetailsReport = [];
         private CancellationTokenSource? _cts;
 
@@ -408,6 +409,8 @@ namespace xBackup
             try
             {
                 _notifyIcon = (H.NotifyIcon.TaskbarIcon)FindResource("NotifyIcon");
+                _trayIcon = TrayIconHelper.CreateCrispTrayIcon(this);
+                _notifyIcon.Icon = _trayIcon;
                 _notifyIcon.TrayMouseDoubleClick += (_, _) => RestoreFromTray();
                 _notifyIcon.ForceCreate();
             }
@@ -544,6 +547,8 @@ namespace xBackup
 
             watchdogCts.Cancel();
             _notifyIcon?.Dispose();
+            _trayIcon?.Dispose();
+            _trayIcon = null;
             _isCleanupDone = true;
             AppLogger.Info("APP", "xBackup cleanup complete; exiting cleanly.");
             try { Application.Current.Shutdown(); } catch { }
@@ -1333,7 +1338,31 @@ namespace xBackup
                 string dbPath = Path.Combine(mountedDrive, "BackupCatalog.db");
                 using (var catalog = new BackupCatalog(dbPath))
                 {
+                    // Clean up incomplete/failed snapshot folders FIRST (before any SQLite writes)
+                    // so recovery still works even when the VHDX has 0 bytes free.
+                    CleanupFailedSnapshots(catalog, mountedDrive);
                     catalog.MarkAbandonedSnapshotsFailed();
+
+                    // Pre-flight container free-space check
+                    try
+                    {
+                        var driveInfo = new DriveInfo(mountedDrive);
+                        long freeBytes = driveInfo.AvailableFreeSpace;
+                        long totalBytes = driveInfo.TotalSize;
+                        AppendLog($"Home-PC ReFS container space: {FormatBytes(freeBytes)} free of {FormatBytes(totalBytes)}.",
+                            freeBytes < 5L * 1024 * 1024 * 1024 ? AccentBrightBrush : MutedBrushColor);
+
+                        if (freeBytes < 256L * 1024 * 1024)
+                        {
+                            AppendLog("ERROR: Home-PC ReFS VHDX container is full (< 256 MB free). Expand it using 'Grow Container' on the Home-PC tab before running another backup.", DangerBrushColor);
+                            return;
+                        }
+                        if (freeBytes < 5L * 1024 * 1024 * 1024)
+                        {
+                            AppendLog("WARNING: Home-PC ReFS VHDX container is low on free space (< 5 GB). Consider expanding it using 'Grow Container' on the Home-PC tab.", AccentBrightBrush);
+                        }
+                    }
+                    catch { }
 
                     string nowString = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
                     string snapshotFolderName = $"Snapshot_{nowString}";
@@ -1649,6 +1678,10 @@ namespace xBackup
             {
                 throw;
             }
+            catch (SqliteException sqlEx) when (sqlEx.SqliteErrorCode == 13)
+            {
+                AppendLog("Home-PC engine error: ReFS VHDX container ran out of disk space (SQLite full). Expand the container using 'Grow Container' on the Home-PC tab and re-run.", DangerBrushColor);
+            }
             catch (Exception ex)
             {
                 AppendLog($"Home-PC engine error: {ex.Message}", DangerBrushColor);
@@ -1665,6 +1698,59 @@ namespace xBackup
                         (msg, isWarn) => AppendLog(msg, isWarn ? AccentBrightBrush : SuccessBrushColor));
                     Dispatcher.Invoke(() => UpdateHomeMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath)));
                 }
+            }
+        }
+
+        private void CleanupFailedSnapshots(BackupCatalog catalog, string mountedDrive)
+        {
+            try
+            {
+                var failedSnapshots = catalog.GetFailedSnapshots(includeRunning: true);
+                if (failedSnapshots.Count == 0) return;
+
+                int cleanedCount = 0;
+                foreach (var failed in failedSnapshots)
+                {
+                    var candidateFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        $"Snapshot_{failed.SnapshotDate:yyyy-MM-dd_HHmmss}"
+                    };
+
+                    foreach (var v in catalog.GetFileVersionsForSnapshot(failed.Id))
+                    {
+                        if (string.IsNullOrEmpty(v.BackupPath)) continue;
+                        int firstSlash = v.BackupPath.IndexOf(Path.DirectorySeparatorChar);
+                        if (firstSlash == -1) firstSlash = v.BackupPath.IndexOf('/');
+                        if (firstSlash > 0)
+                        {
+                            candidateFolders.Add(v.BackupPath[..firstSlash]);
+                        }
+                    }
+
+                    // Delete unreferenced snapshot folders BEFORE deleting SQLite rows so disk space
+                    // is reclaimed even if the VHDX is completely full (0 bytes free).
+                    foreach (var folderName in candidateFolders)
+                    {
+                        if (catalog.IsFolderReferencedByOtherSnapshots(folderName, failed.Id)) continue;
+                        string dirPath = Path.Combine(mountedDrive, folderName);
+                        if (Directory.Exists(dirPath))
+                        {
+                            try { Directory.Delete(dirPath, true); } catch { }
+                        }
+                    }
+
+                    catalog.DeleteSnapshot(failed.Id);
+                    cleanedCount++;
+                }
+
+                if (cleanedCount > 0)
+                {
+                    AppendLog($"Cleaned up {cleanedCount} incomplete/failed snapshot(s) to reclaim container space.", AccentBrightBrush);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CLEANUP", $"Failed-snapshot cleanup warning: {ex.Message}");
             }
         }
 
