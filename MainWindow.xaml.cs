@@ -1343,67 +1343,6 @@ namespace xBackup
                     Directory.CreateDirectory(activeSnapshotDir);
                     AppendLog($"Created snapshot folder: {snapshotFolderName}", AccentBrightBrush);
 
-                    // History retention pruning
-                    try
-                    {
-                        var snapshots = catalog.GetCompletedSnapshots();
-                        int prunedFoldersCount = 0;
-                        int promotedFilesCount = 0;
-
-                        foreach (var oldSnap in snapshots)
-                        {
-                            if ((DateTime.Today - oldSnap.SnapshotDate).TotalDays > GlobalExclusions.RetentionDays)
-                            {
-                                AppendLog($"Smart-pruning expired snapshot: {oldSnap.SnapshotDate:yyyy-MM-dd}", AccentBrightBrush);
-                                var versions = catalog.GetFileVersionsForSnapshot(oldSnap.Id);
-                                foreach (var v in versions)
-                                {
-                                    if (v.ChangeType == ChangeType.Deleted || string.IsNullOrEmpty(v.BackupPath)) continue;
-                                    string oldFull = Path.Combine(mountedDrive, v.BackupPath);
-                                    if (!File.Exists(oldFull)) continue;
-
-                                    if (!v.IsCorrupted && !catalog.HasNewerVersion(v.FileId, oldSnap.Id))
-                                    {
-                                        try
-                                        {
-                                            int firstSlash = v.BackupPath.IndexOf(Path.DirectorySeparatorChar);
-                                            if (firstSlash == -1) firstSlash = v.BackupPath.IndexOf('/');
-                                            if (firstSlash != -1)
-                                            {
-                                                string relativeSubPath = v.BackupPath[(firstSlash + 1)..];
-                                                string newRelative = Path.Combine(snapshotFolderName, relativeSubPath);
-                                                string newFull = Path.Combine(mountedDrive, newRelative);
-                                                string? parent = Path.GetDirectoryName(newFull);
-                                                if (parent != null && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                                                File.Move(oldFull, newFull, true);
-                                                catalog.UpdateVersionLocation(v.Id, snapshot.Id, newRelative);
-                                                promotedFilesCount++;
-                                            }
-                                        }
-                                        catch { }
-                                    }
-                                }
-
-                                string datePattern = $"Snapshot_{oldSnap.SnapshotDate:yyyy-MM-dd}*";
-                                foreach (var dir in Directory.GetDirectories(mountedDrive, datePattern))
-                                {
-                                    try { Directory.Delete(dir, true); } catch { }
-                                }
-                                catalog.DeleteSnapshot(oldSnap.Id);
-                                prunedFoldersCount++;
-                            }
-                        }
-
-                        if (prunedFoldersCount > 0)
-                        {
-                            AppendLog($"Retention complete: pruned {prunedFoldersCount} snapshots, promoted {promotedFilesCount:N0} current files.", SuccessBrushColor);
-                        }
-                    }
-                    catch (Exception rentEx)
-                    {
-                        AppendLog($"Retention warning: {rentEx.Message}", AccentBrightBrush);
-                    }
-
                     _errorDetailsReport.Clear();
                     long totalScannedCount = 0;
 
@@ -1417,10 +1356,22 @@ namespace xBackup
                         AppendLog("Scanning Home-PC drives...", AccentBrightBrush);
                         foreach (var sourceRoot in new List<string>(GlobalExclusions.SelectedDrives))
                         {
-                            if (!Directory.Exists(sourceRoot)) continue;
+                            if (!Directory.Exists(sourceRoot))
+                            {
+                                AppendLog($"WARNING: Selected drive '{sourceRoot}' is not available!", DangerBrushColor);
+                                continue;
+                            }
                             DiscoverFilesRecursively(sourceRoot, filesToProcess, ref totalScannedCount, cancellationToken);
                         }
                         AppendLog($"Discovery complete: {filesToProcess.Count:N0} files matched.", SuccessBrushColor);
+                    }
+
+                    if (filesToProcess.Count == 0 && GlobalExclusions.SelectedDrives.Count > 0)
+                    {
+                        AppendLog("ERROR: Discovery matched 0 files across selected drives — aborting snapshot to prevent false deletions.", DangerBrushColor);
+                        catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Failed);
+                        try { if (Directory.Exists(activeSnapshotDir) && !Directory.EnumerateFileSystemEntries(activeSnapshotDir).Any()) Directory.Delete(activeSnapshotDir); } catch { }
+                        return;
                     }
 
                     Dispatcher.Invoke(() =>
@@ -1588,6 +1539,106 @@ namespace xBackup
                     catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Complete);
                     AppendLog($"Home-PC backup finished: {backedUpCount:N0} copied, {upToDateCount:N0} up-to-date, {purgedFilesCount:N0} deleted.", SuccessBrushColor);
 
+                    // History retention pruning (runs AFTER snapshot is Complete so promoted versions
+                    // are moved to the oldest retained Complete snapshot, preserving full point-in-time history)
+                    try
+                    {
+                        var completedSnapshots = catalog.GetCompletedSnapshots()
+                            .OrderBy(s => s.Id)
+                            .ToList();
+
+                        var expiredSnapshots = completedSnapshots
+                            .Where(s => (DateTime.Today - s.SnapshotDate).TotalDays > GlobalExclusions.RetentionDays)
+                            .ToList();
+
+                        var retainedSnapshots = completedSnapshots
+                            .Where(s => (DateTime.Today - s.SnapshotDate).TotalDays <= GlobalExclusions.RetentionDays)
+                            .ToList();
+
+                        int prunedFoldersCount = 0;
+                        int promotedFilesCount = 0;
+
+                        if (expiredSnapshots.Count > 0 && retainedSnapshots.Count > 0)
+                        {
+                            var targetSnap = retainedSnapshots[0];
+                            string targetSnapFolderName = $"Snapshot_{targetSnap.SnapshotDate:yyyy-MM-dd_HHmmss}";
+                            Directory.CreateDirectory(Path.Combine(mountedDrive, targetSnapFolderName));
+
+                            foreach (var oldSnap in expiredSnapshots)
+                            {
+                                AppendLog($"Smart-pruning expired snapshot: {oldSnap.SnapshotDate:yyyy-MM-dd HH:mm:ss}", AccentBrightBrush);
+                                var candidateFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                {
+                                    $"Snapshot_{oldSnap.SnapshotDate:yyyy-MM-dd_HHmmss}"
+                                };
+
+                                var versions = catalog.GetFileVersionsForSnapshot(oldSnap.Id);
+                                foreach (var v in versions)
+                                {
+                                    if (v.ChangeType == ChangeType.Deleted || string.IsNullOrEmpty(v.BackupPath)) continue;
+
+                                    int firstSlash = v.BackupPath.IndexOf(Path.DirectorySeparatorChar);
+                                    if (firstSlash == -1) firstSlash = v.BackupPath.IndexOf('/');
+                                    if (firstSlash != -1)
+                                    {
+                                        candidateFolders.Add(v.BackupPath[..firstSlash]);
+                                    }
+
+                                    string oldFull = Path.Combine(mountedDrive, v.BackupPath);
+                                    if (!File.Exists(oldFull)) continue;
+
+                                    // Preserve any version still needed by the oldest retained snapshot (and any snapshots after it)
+                                    if (!v.IsCorrupted && !catalog.HasCompletedVersionBetween(v.FileId, oldSnap.Id, targetSnap.Id))
+                                    {
+                                        try
+                                        {
+                                            if (firstSlash != -1)
+                                            {
+                                                string relativeSubPath = v.BackupPath[(firstSlash + 1)..];
+                                                string newRelative = Path.Combine(targetSnapFolderName, relativeSubPath);
+                                                string newFull = Path.Combine(mountedDrive, newRelative);
+                                                if (!string.Equals(oldFull, newFull, StringComparison.OrdinalIgnoreCase))
+                                                {
+                                                    string? parent = Path.GetDirectoryName(newFull);
+                                                    if (parent != null && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                                                    File.Move(oldFull, newFull, true);
+                                                }
+                                                catalog.UpdateVersionLocation(v.Id, targetSnap.Id, newRelative);
+                                                promotedFilesCount++;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+
+                                catalog.DeleteSnapshot(oldSnap.Id);
+
+                                // Only delete exact snapshot folders that are no longer referenced by any remaining snapshot
+                                foreach (var folderName in candidateFolders)
+                                {
+                                    if (string.Equals(folderName, targetSnapFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                                    if (catalog.IsFolderReferencedByOtherSnapshots(folderName, oldSnap.Id)) continue;
+                                    string dirPath = Path.Combine(mountedDrive, folderName);
+                                    if (Directory.Exists(dirPath))
+                                    {
+                                        try { Directory.Delete(dirPath, true); } catch { }
+                                    }
+                                }
+
+                                prunedFoldersCount++;
+                            }
+                        }
+
+                        if (prunedFoldersCount > 0)
+                        {
+                            AppendLog($"Retention complete: pruned {prunedFoldersCount} snapshots, promoted {promotedFilesCount:N0} files to {retainedSnapshots[0].SnapshotDate:yyyy-MM-dd}.", SuccessBrushColor);
+                        }
+                    }
+                    catch (Exception rentEx)
+                    {
+                        AppendLog($"Retention warning: {rentEx.Message}", AccentBrightBrush);
+                    }
+
                     if (_isSilentMode && _integrityCheckCycle != IntegrityCheckCycle.Disabled)
                     {
                         CheckAndRunScheduledIntegrity(catalog, mountedDrive, _integrityCheckCycle, cancellationToken);
@@ -1638,6 +1689,12 @@ namespace xBackup
                 sw.WriteLine($"Files Marked as Deleted            : {purgedFilesCount:N0}");
                 sw.WriteLine($"Total Data Streamed This Session   : {FormatBytes(totalBytesMirrored)}");
                 sw.WriteLine("==========================================================================");
+
+                if (totalScannedCount == 0)
+                {
+                    sw.WriteLine();
+                    sw.WriteLine("WARNING: 0 files were scanned during this session. Snapshot was aborted to protect backup history.");
+                }
 
                 if (_errorDetailsReport.Count > 0)
                 {
@@ -2086,7 +2143,7 @@ namespace xBackup
             }
             catch { return; }
 
-            if (IsPathExcluded(currentDir)) return;
+            if (IsPathExcluded(currentDir, isDirectory: true)) return;
 
             try
             {
@@ -2098,10 +2155,10 @@ namespace xBackup
                     {
                         var fi = new FileInfo(f);
                         if (fi.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        if (fi.Attributes.HasFlag(FileAttributes.Hidden) || fi.Attributes.HasFlag(FileAttributes.System)) continue;
+                        if (fi.Attributes.HasFlag(FileAttributes.System)) continue;
                     }
                     catch { continue; }
-                    if (!IsPathExcluded(f)) files.Add(f);
+                    if (!IsPathExcluded(f, isDirectory: false)) files.Add(f);
                 }
             }
             catch (Exception dirEx)
@@ -2124,10 +2181,10 @@ namespace xBackup
             }
         }
 
-        private static bool IsPathExcluded(string fullPath)
+        private static bool IsPathExcluded(string fullPath, bool isDirectory = false)
         {
             string lower = fullPath.ToLowerInvariant();
-            return GlobalExclusions.IsCustomExcluded(lower) || GlobalExclusions.IsDefaultExcluded(fullPath);
+            return GlobalExclusions.IsCustomExcluded(lower) || GlobalExclusions.IsDefaultExcluded(fullPath, isDirectory);
         }
 
         private static string MapToBackupPath(string fullPath)

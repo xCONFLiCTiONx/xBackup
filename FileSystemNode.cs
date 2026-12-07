@@ -182,7 +182,7 @@ namespace xBackup
             }
 
             // 3. Default exclusions (Windows, Program Files, etc.)
-            if (GlobalExclusions.IsDefaultExcluded(FullPath))
+            if (GlobalExclusions.IsDefaultExcluded(FullPath, IsDirectory))
             {
                 _isChecked = false;
                 return;

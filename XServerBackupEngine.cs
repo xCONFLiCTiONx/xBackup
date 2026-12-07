@@ -257,6 +257,11 @@ namespace xBackup
                                 prog.Errors++;
                                 errorDetails.Add(err);
                             });
+
+                        if ((b + 1) % 10 == 0 && b + 1 < batches.Count)
+                        {
+                            try { SaveManifestAtomic(manifestPath, manifest); } catch { }
+                        }
                     }
                 }
                 else
@@ -519,7 +524,7 @@ out.flush()
             var psi = new ProcessStartInfo
             {
                 FileName = "ssh.exe",
-                Arguments = $"-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p {settings.SshPort} {settings.Username}@{settings.Host} \"sudo tar --ignore-failed-read --no-recursion --null -T - -czf -\"",
+                Arguments = $"-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p {settings.SshPort} {settings.Username}@{settings.Host} \"sudo tar --format=posix --no-xattrs --no-acls --no-selinux --ignore-failed-read --no-recursion --null -T - -czf -\"",
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardInput = true,
@@ -696,27 +701,51 @@ out.flush()
 
         private static Dictionary<string, ManifestEntry> LoadManifest(string manifestPath)
         {
-            try
+            foreach (string candidate in new[] { manifestPath, manifestPath + ".bak" })
             {
-                if (File.Exists(manifestPath))
+                try
                 {
-                    string json = File.ReadAllText(manifestPath, Encoding.UTF8);
-                    var dict = JsonSerializer.Deserialize<Dictionary<string, ManifestEntry>>(json);
-                    if (dict != null) return dict;
+                    if (File.Exists(candidate))
+                    {
+                        string json = File.ReadAllText(candidate, Encoding.UTF8);
+                        var dict = JsonSerializer.Deserialize<Dictionary<string, ManifestEntry>>(json);
+                        if (dict != null)
+                        {
+                            if (candidate != manifestPath)
+                            {
+                                AppLogger.Warn("XSERVER", "Recovered incremental manifest from backup (.bak).");
+                            }
+                            return dict;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("XSERVER", $"Could not read manifest '{Path.GetFileName(candidate)}': {ex.Message}");
                 }
             }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("XSERVER", $"Could not read previous manifest (starting fresh index): {ex.Message}");
-            }
+            AppLogger.Warn("XSERVER", "Starting fresh xServer manifest index.");
             return new Dictionary<string, ManifestEntry>(StringComparer.Ordinal);
         }
 
         private static void SaveManifestAtomic(string manifestPath, Dictionary<string, ManifestEntry> manifest)
         {
             string tmp = manifestPath + ".tmp";
-            string json = JsonSerializer.Serialize(manifest);
-            File.WriteAllText(tmp, json, Encoding.UTF8);
+            string bak = manifestPath + ".bak";
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.WriteThrough))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            try
+            {
+                if (File.Exists(manifestPath) && new FileInfo(manifestPath).Length > 2)
+                {
+                    File.Copy(manifestPath, bak, overwrite: true);
+                }
+            }
+            catch { }
             File.Move(tmp, manifestPath, overwrite: true);
         }
 

@@ -223,7 +223,7 @@ namespace xBackup
                         sql += " AND fv.SnapshotId <= @maxSnap";
                     }
 
-                    sql += " ORDER BY fv.SnapshotId DESC LIMIT 1";
+                    sql += " ORDER BY fv.SnapshotId DESC, fv.Id DESC LIMIT 1";
 
                     command.CommandText = sql;
                     command.Parameters.AddWithValue("@fileId", fileId);
@@ -359,10 +359,13 @@ namespace xBackup
                         FROM Files f
                         JOIN FileVersions fv ON f.Id = fv.FileId
                         WHERE fv.Id = (
-                            SELECT Id
-                            FROM FileVersions
-                            WHERE FileId = f.Id AND SnapshotId <= @snapId
-                            ORDER BY SnapshotId DESC
+                            SELECT fv2.Id
+                            FROM FileVersions fv2
+                            JOIN Snapshots s2 ON fv2.SnapshotId = s2.Id
+                            WHERE fv2.FileId = f.Id
+                              AND fv2.SnapshotId <= @snapId
+                              AND s2.Status = 'Complete'
+                            ORDER BY fv2.SnapshotId DESC, fv2.Id DESC
                             LIMIT 1
                         )
                         AND fv.ChangeType != 'Deleted'";
@@ -420,10 +423,12 @@ namespace xBackup
                         FROM Files f
                         JOIN FileVersions fv ON f.Id = fv.FileId
                         WHERE fv.Id = (
-                            SELECT Id
-                            FROM FileVersions
-                            WHERE FileId = f.Id
-                            ORDER BY SnapshotId DESC
+                            SELECT fv2.Id
+                            FROM FileVersions fv2
+                            JOIN Snapshots s2 ON fv2.SnapshotId = s2.Id
+                            WHERE fv2.FileId = f.Id
+                              AND s2.Status = 'Complete'
+                            ORDER BY fv2.SnapshotId DESC, fv2.Id DESC
                             LIMIT 1
                         )
                         AND fv.ChangeType != 'Deleted'";
@@ -611,9 +616,54 @@ namespace xBackup
             {
                 using (var command = _connection.CreateCommand())
                 {
-                    command.CommandText = "SELECT COUNT(*) FROM FileVersions WHERE FileId = @fileId AND SnapshotId > @snapId";
+                    command.CommandText = @"
+                        SELECT COUNT(*)
+                        FROM FileVersions fv
+                        JOIN Snapshots s ON fv.SnapshotId = s.Id
+                        WHERE fv.FileId = @fileId AND fv.SnapshotId > @snapId AND s.Status = 'Complete'";
                     command.Parameters.AddWithValue("@fileId", fileId);
                     command.Parameters.AddWithValue("@snapId", snapshotId);
+                    return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                }
+            });
+        }
+
+        public bool HasCompletedVersionBetween(int fileId, int afterSnapshotId, int upToSnapshotId)
+        {
+            return RunWithRetry(() =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = @"
+                        SELECT COUNT(*)
+                        FROM FileVersions fv
+                        JOIN Snapshots s ON fv.SnapshotId = s.Id
+                        WHERE fv.FileId = @fileId
+                          AND fv.SnapshotId > @afterSnap
+                          AND fv.SnapshotId <= @upToSnap
+                          AND s.Status = 'Complete'";
+                    command.Parameters.AddWithValue("@fileId", fileId);
+                    command.Parameters.AddWithValue("@afterSnap", afterSnapshotId);
+                    command.Parameters.AddWithValue("@upToSnap", upToSnapshotId);
+                    return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                }
+            });
+        }
+
+        public bool IsFolderReferencedByOtherSnapshots(string folderName, int excludedSnapshotId)
+        {
+            return RunWithRetry(() =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = @"
+                        SELECT COUNT(*)
+                        FROM FileVersions
+                        WHERE SnapshotId != @snapId
+                          AND (BackupPath LIKE @prefixWin OR BackupPath LIKE @prefixUnix)";
+                    command.Parameters.AddWithValue("@snapId", excludedSnapshotId);
+                    command.Parameters.AddWithValue("@prefixWin", folderName + "\\%");
+                    command.Parameters.AddWithValue("@prefixUnix", folderName + "/%");
                     return Convert.ToInt32(command.ExecuteScalar()) > 0;
                 }
             });

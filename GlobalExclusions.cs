@@ -12,14 +12,19 @@ namespace xBackup
         public static HashSet<string> CustomExcludedPaths { get; } = new HashSet<string>();
         public static HashSet<string> SelectedDrives { get; } = new HashSet<string>();
 
-        // Pre-optimized sets for fast lookup
+        // Drive-root-only OS/system folders (matched ONLY at depth 1, e.g. C:\Windows, never E:\proj\scripts\windows)
+        private static readonly HashSet<string> _excludedRootFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "$recycle.bin", "system volume information", "windows", "program files",
+            "program files (x86)", "recovery", "config.msi", "perflogs", "documents and settings"
+        };
+
+        // Pre-optimized sets for fast lookup (matched against directory segments only, never filenames)
         private static readonly HashSet<string> _excludedFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "node_modules", ".vs", ".idea", "target", "bin", "obj", "build", "$recycle.bin",
-            "system volume information", "prefetch", "softwaredistribution", "installer",
+            "node_modules", ".vs", ".idea", "target", "bin", "obj", "build",
             "inetcache", "webcache", "dxcache", "d3dscache", "crashrpt", "_cache", "cache",
-            "cacheddata", "code cache", "gpucache", "assetcache", "windows", "program files",
-            "program files (x86)", "recovery", "config.msi", "perflogs", "documents and settings"
+            "cacheddata", "code cache", "gpucache", "assetcache"
         };
 
         private static readonly string[] _excludedPathSegments = new[]
@@ -222,20 +227,27 @@ namespace xBackup
             }
         }
 
-        public static bool IsDefaultExcluded(string fullPath)
+        public static bool IsDefaultExcluded(string fullPath, bool isDirectory = false)
         {
             if (string.IsNullOrEmpty(fullPath)) return false;
-            string lower = fullPath.ToLowerInvariant().Replace('/', '\\');
+            string lower = fullPath.ToLowerInvariant().Replace('/', '\\').TrimEnd('\\');
 
             // 1. Check for specific system files at the end of the path
-            if (lower.EndsWith("pagefile.sys") || lower.EndsWith("swapfile.sys") || lower.EndsWith("hiberfil.sys"))
+            if (!isDirectory && (lower.EndsWith("pagefile.sys") || lower.EndsWith("swapfile.sys") || lower.EndsWith("hiberfil.sys")))
                 return true;
 
-            // 2. Fast check for common excluded directory names in the path segments
+            // 2. Check directory segments only (never match folder rules against a file's own name)
             string[] segments = lower.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            foreach (var segment in segments)
+            int dirSegmentEnd = isDirectory ? segments.Length : segments.Length - 1;
+
+            // 2a. Drive-root-only OS folders (e.g. C:\Windows, C:\Recovery, E:\$RECYCLE.BIN)
+            if (dirSegmentEnd > 1 && segments[0].EndsWith(":") && _excludedRootFolders.Contains(segments[1]))
+                return true;
+
+            // 2b. Common build/cache directory names at any depth
+            for (int i = 1; i < dirSegmentEnd; i++)
             {
-                if (_excludedFolderNames.Contains(segment))
+                if (_excludedFolderNames.Contains(segments[i]))
                     return true;
             }
 
