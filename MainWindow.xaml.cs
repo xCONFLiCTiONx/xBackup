@@ -59,6 +59,7 @@ namespace xBackup
         private GDriveSyncEngine? _gdriveEngine;
         private readonly ObservableCollection<GDriveFolderMapping> _gdriveMappings = [];
         private bool _isTrayMode = false;
+        private WindowState _lastNonMinimizedState = WindowState.Normal;
 
         private bool _isProcessing = false;
         private bool _isVerifying = false;
@@ -149,6 +150,10 @@ namespace xBackup
 
         private void MainWindow_StateChanged(object? sender, EventArgs e)
         {
+            if (WindowState == WindowState.Normal || WindowState == WindowState.Maximized)
+            {
+                _lastNonMinimizedState = WindowState;
+            }
             if (!_isClosingInProgress && WindowState == WindowState.Minimized)
             {
                 // Minimize silently to system tray with zero toast/balloon notifications
@@ -263,7 +268,11 @@ namespace xBackup
                     var data = JsonSerializer.Deserialize<WindowPlacementData>(File.ReadAllText(path));
                     if (data != null)
                     {
-                        if (data.IsMaximized) WindowState = WindowState.Maximized;
+                        _lastNonMinimizedState = data.IsMaximized ? WindowState.Maximized : WindowState.Normal;
+                        if (data.IsMaximized && !_isTrayMode && !_isSilentMode)
+                        {
+                            WindowState = WindowState.Maximized;
+                        }
 
                         if (!string.IsNullOrWhiteSpace(data.DestinationRoot))
                         {
@@ -312,13 +321,38 @@ namespace xBackup
         {
             try
             {
+                if (Visibility == Visibility.Visible && (WindowState == WindowState.Normal || WindowState == WindowState.Maximized))
+                {
+                    _lastNonMinimizedState = WindowState;
+                }
+
+                double saveLeft = Left;
+                double saveTop = Top;
+                double saveWidth = Width;
+                double saveHeight = Height;
+                if (WindowState != WindowState.Normal && !RestoreBounds.IsEmpty && RestoreBounds.Width > 0 && RestoreBounds.Height > 0)
+                {
+                    saveLeft = RestoreBounds.Left;
+                    saveTop = RestoreBounds.Top;
+                    saveWidth = RestoreBounds.Width;
+                    saveHeight = RestoreBounds.Height;
+                }
+                else if (double.IsNaN(saveLeft) || saveLeft <= -10000 || double.IsNaN(saveTop) || saveTop <= -10000 ||
+                         double.IsNaN(saveWidth) || saveWidth <= 0 || double.IsNaN(saveHeight) || saveHeight <= 0)
+                {
+                    saveLeft = -1;
+                    saveTop = -1;
+                    saveWidth = 1040;
+                    saveHeight = 620;
+                }
+
                 var data = new WindowPlacementData
                 {
-                    IsMaximized = WindowState == WindowState.Maximized,
-                    Left = WindowState == WindowState.Maximized ? RestoreBounds.Left : Left,
-                    Top = WindowState == WindowState.Maximized ? RestoreBounds.Top : Top,
-                    Width = WindowState == WindowState.Maximized ? RestoreBounds.Width : Width,
-                    Height = WindowState == WindowState.Maximized ? RestoreBounds.Height : Height,
+                    IsMaximized = _lastNonMinimizedState == WindowState.Maximized,
+                    Left = saveLeft,
+                    Top = saveTop,
+                    Width = saveWidth,
+                    Height = saveHeight,
                     DestinationRoot = TxtDestRoot.Text,
                     ContainerSizeGb = GetConfiguredContainerSizeGb(),
                     MountDriveLetter = GetSelectedDriveLetter(CboDriveLetter, "X"),
@@ -525,6 +559,10 @@ namespace xBackup
             if (!_isForceExit)
             {
                 e.Cancel = true;
+                if (WindowState == WindowState.Normal || WindowState == WindowState.Maximized)
+                {
+                    _lastNonMinimizedState = WindowState;
+                }
                 SaveWindowPlacementSettings();
                 _ = Dispatcher.InvokeAsync(Hide);
                 return;
@@ -612,10 +650,18 @@ namespace xBackup
         public void RestoreFromTray()
         {
             if (_isClosingInProgress || _isCleanupDone) return;
+            bool restoreMaximized = _lastNonMinimizedState == WindowState.Maximized;
             ShowInTaskbar = true;
             Show();
-            WindowState = WindowState.Normal;
-            DwmThemeHelper.ClampToWorkArea(this);
+            if (restoreMaximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+            else
+            {
+                WindowState = WindowState.Normal;
+                DwmThemeHelper.ClampToWorkArea(this);
+            }
             Activate();
         }
 
@@ -641,9 +687,7 @@ namespace xBackup
         {
             if (_isProcessing || _isVerifying)
             {
-                Show();
-                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                Activate();
+                RestoreFromTray();
                 var res = DarkMessageBox.Show(
                     this,
                     "A backup or verification job is actively running.\n\nStop the operation, verify containers are dismounted, and exit?",
@@ -1124,13 +1168,18 @@ namespace xBackup
         {
             bool exists = TaskSchedulerHelper.DoesTaskExist();
             string summary = TaskSchedulerHelper.GetTaskStatusSummary();
+            var wakeStatus = TaskSchedulerHelper.GetWakeTimerStatus();
             bool trayExists = TaskSchedulerHelper.DoesLoginTrayTaskExist();
             string traySummary = TaskSchedulerHelper.GetLoginTrayTaskSummary();
             Dispatcher.Invoke(() =>
             {
                 BtnScheduleTask.Content = exists ? "Unregister Midnight Task" : "Register Midnight Wake Task";
                 TxtSchedulerSummary.Text = summary;
+                TxtSchedulerSummary.Foreground = wakeStatus.IsEnabled ? AccentBrightBrush : DangerBrushColor;
                 TxtDashScheduleInfo.Text = summary;
+                TxtDashScheduleInfo.Foreground = wakeStatus.IsEnabled ? MutedBrushColor : AccentBrightBrush;
+                BtnEnableWakeTimers.Content = wakeStatus.IsEnabled ? "Wake Timers Enabled" : "Enable Windows Wake Timers";
+                BtnEnableWakeTimers.IsEnabled = !wakeStatus.IsEnabled;
                 BtnToggleTrayAutostart.Content = trayExists ? "Disable Run in Tray at Login" : "Enable Run in Tray at Login";
                 TxtTrayAutostartSummary.Text = traySummary;
             });
@@ -1190,6 +1239,25 @@ namespace xBackup
         }
 
         private void BtnRefreshTask_Click(object sender, RoutedEventArgs e) => Task.Run(RefreshTaskSchedulerStatusAsync);
+
+        private void BtnEnableWakeTimers_Click(object sender, RoutedEventArgs e)
+        {
+            if (!TaskSchedulerHelper.IsRunningAsAdmin())
+            {
+                DarkMessageBox.Show(this, "Administrator privileges are required to modify Windows power wake timer settings.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            bool ok = TaskSchedulerHelper.EnableWakeTimersOnActivePlan(out string detail);
+            AppendLog(detail, ok ? SuccessBrushColor : DangerBrushColor);
+            Task.Run(RefreshTaskSchedulerStatusAsync);
+            DarkMessageBox.Show(
+                this,
+                detail,
+                ok ? "Wake Timers Enabled" : "Failed to Enable Wake Timers",
+                MessageBoxButton.OK,
+                ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
 
         private void SelectIntegrityCycleComboBox(IntegrityCheckCycle cycle)
         {
@@ -2567,6 +2635,28 @@ namespace xBackup
         private void BtnDashConfigureGDrive_Click(object sender, RoutedEventArgs e)
         {
             NavGDrive.IsChecked = true;
+        }
+
+        private void BtnOpenGoogleDriveWeb_Click(object sender, RoutedEventArgs e)
+        {
+            const string url = "https://drive.google.com/drive/my-drive";
+            try
+            {
+                // Delegate URL launch through explorer.exe so the default browser runs non-elevated.
+                Process.Start(new ProcessStartInfo("explorer.exe", url) { UseShellExecute = true });
+            }
+            catch
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("GDRIVE", $"Failed to open Google Drive in browser: {ex.Message}");
+                    DarkMessageBox.Show(this, $"Could not open Google Drive in your default browser:\n{ex.Message}", "Open Browser Failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
         }
 
         private void BtnGDriveSyncNow_Click(object sender, RoutedEventArgs e)

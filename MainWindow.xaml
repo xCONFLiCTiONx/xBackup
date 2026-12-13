@@ -12,12 +12,12 @@
     <Window.Resources>
         <tb:TaskbarIcon x:Key="NotifyIcon"
                         ToolTipText="xBackup — Local, Server &amp; Google Drive Backup"
-                        DoubleClickCommand="{Binding ShowWindowCommand}"
                         MenuActivation="RightClick">
             <tb:TaskbarIcon.ContextMenu>
                 <ContextMenu>
                     <MenuItem Header="Show xBackup" Click="MenuShow_Click"/>
                     <MenuItem Header="Sync Google Drive Now" Click="MenuSyncGDrive_Click"/>
+                    <MenuItem Header="Open Google Drive Online" Click="BtnOpenGoogleDriveWeb_Click"/>
                     <MenuItem x:Name="MenuToggleGDriveWatcher" Header="Pause Offsite Watcher" Click="MenuToggleGDriveWatcher_Click"/>
                     <MenuItem Header="Exit Application" Click="MenuExit_Click"/>
                 </ContextMenu>
@@ -240,6 +240,7 @@
                             <WrapPanel>
                                 <Button x:Name="BtnDashSyncGDrive" Content="Sync Google Drive Now" Style="{StaticResource AccentButtonStyle}" Click="BtnGDriveSyncNow_Click" Margin="0,0,8,6"/>
                                 <Button x:Name="BtnDashToggleGDriveWatcher" Content="Pause Watcher" Click="BtnGDriveToggleWatcher_Click" Margin="0,0,8,6"/>
+                                <Button Content="Open Google Drive" Click="BtnOpenGoogleDriveWeb_Click" Margin="0,0,8,6"/>
                                 <Button Content="Smart Offsite Advisor..." Click="BtnGDriveAdvisor_Click" Margin="0,0,8,6"/>
                                 <Button Content="Configure" Click="BtnDashConfigureGDrive_Click" Margin="0,0,0,6"/>
                             </WrapPanel>
@@ -554,6 +555,7 @@
                             <WrapPanel>
                                 <Button x:Name="BtnGDriveSyncNow" Content="Sync Now (Delta)" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnGDriveSyncNow_Click" Margin="0,0,8,6"/>
                                 <Button x:Name="BtnGDriveToggleWatcher" Content="Pause Watcher" Click="BtnGDriveToggleWatcher_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnGDriveOpenWeb" Content="Open Google Drive" Click="BtnOpenGoogleDriveWeb_Click" Margin="0,0,8,6"/>
                                 <Button x:Name="BtnGDriveForceRescan" Content="Force Full Remote Rescan" Click="BtnGDriveForceRescan_Click" Margin="0,0,8,6"/>
                                 <Button x:Name="BtnGDriveAdvisor" Content="Smart Offsite Advisor..." Style="{StaticResource AccentButtonStyle}" Click="BtnGDriveAdvisor_Click" Margin="0,0,0,6"/>
                             </WrapPanel>
@@ -793,6 +795,7 @@
                             <WrapPanel>
                                 <Button x:Name="BtnScheduleTask" Content="Register Midnight Wake Task" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnScheduleTask_Click" Margin="0,0,10,6"/>
                                 <Button Content="Re-register / Update Task (6h Limit)" Style="{StaticResource AccentButtonStyle}" Click="BtnUpdateTask_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="BtnEnableWakeTimers" Content="Enable Windows Wake Timers" Click="BtnEnableWakeTimers_Click" Margin="0,0,10,6"/>
                                 <Button Content="Refresh Status" Click="BtnRefreshTask_Click" Margin="0,0,0,6"/>
                             </WrapPanel>
                         </StackPanel>

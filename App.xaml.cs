@@ -125,7 +125,6 @@ namespace xBackup
             {
                 mainWindow.ShowInTaskbar = false;
                 mainWindow.Visibility = Visibility.Hidden;
-                mainWindow.WindowState = WindowState.Normal;
                 mainWindow.Show();
                 mainWindow.Hide();
                 mainWindow.ShowInTaskbar = true;

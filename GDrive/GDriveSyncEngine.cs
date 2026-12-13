@@ -3,7 +3,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -64,6 +66,8 @@ namespace xBackup.GDrive
         private bool _isOffline;
         private DateTime? _offlineSinceUtc;
         private bool _startupReconcileDone;
+        private volatile bool _pendingReconnectCatchup;
+        private readonly ManualResetEventSlim _onlineEvent;
 
         private string _accountEmail = "Not connected";
         private string _accountDisplayName = string.Empty;
@@ -99,6 +103,7 @@ namespace xBackup.GDrive
             _api = new GoogleDriveApiClient();
             _isOffline = !NetworkInterface.GetIsNetworkAvailable();
             if (_isOffline) _offlineSinceUtc = DateTime.UtcNow;
+            _onlineEvent = new ManualResetEventSlim(!_isOffline);
         }
 
         public async Task StartAsync()
@@ -225,6 +230,8 @@ namespace xBackup.GDrive
             _activeSyncCts = CancellationTokenSource.CreateLinkedTokenSource(_engineCts?.Token ?? CancellationToken.None);
             var ct = _activeSyncCts.Token;
 
+            using var keepAwake = new KeepAwakeSession($"Google Drive Sync ({triggerReason})");
+
             try
             {
                 _isSyncing = true;
@@ -316,6 +323,13 @@ namespace xBackup.GDrive
                         if (i % 10 == 0 || i == totalLocal - 1)
                             UpdateProgress($"[{mapping.DisplayName}] Checking {i + 1:N0}/{totalLocal:N0}: {lf.RelativePath}", pct, indeterminate: false);
 
+                        if (_isOffline)
+                        {
+                            Log("INFO", "Sync paused while offline — waiting for network...");
+                            UpdateProgress("Paused (offline) — waiting for network...", pct, indeterminate: true);
+                            await WaitForOnlineAndReachableAsync(ct).ConfigureAwait(false);
+                        }
+
                         try
                         {
                             remoteFiles.TryGetValue(lf.RelativePath, out var remoteMatch);
@@ -324,6 +338,26 @@ namespace xBackup.GDrive
                         catch (OperationCanceledException)
                         {
                             throw;
+                        }
+                        catch (Exception ex) when (IsTransientNetworkException(ex) && !ct.IsCancellationRequested)
+                        {
+                            Log("WARN", $"Network interrupted while syncing '{lf.RelativePath}'; waiting for connection to retry...");
+                            UpdateProgress("Waiting for network connection...", pct, indeterminate: true);
+                            await WaitForOnlineAndReachableAsync(ct).ConfigureAwait(false);
+                            try
+                            {
+                                remoteFiles.TryGetValue(lf.RelativePath, out var remoteMatchRetry);
+                                await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatchRetry, remoteFolders, ct).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                throw;
+                            }
+                            catch (Exception retryEx)
+                            {
+                                _errors++;
+                                Log("ERROR", $"Failed syncing '{lf.RelativePath}': {retryEx.Message}");
+                            }
                         }
                         catch (Exception ex)
                         {
@@ -386,6 +420,22 @@ namespace xBackup.GDrive
                 _activeSyncCts = null;
                 _syncGate.Release();
                 EmitSnapshot();
+
+                if (_pendingReconnectCatchup && _isRunning && !(_engineCts?.IsCancellationRequested ?? true))
+                {
+                    _pendingReconnectCatchup = false;
+                    var engineToken = _engineCts!.Token;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await WaitForGoogleReachableAsync(TimeSpan.FromSeconds(45), engineToken).ConfigureAwait(false);
+                            await RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Post-reconnect catch-up sync").ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (Exception ex) { Log("WARN", $"Post-reconnect catch-up sync warning: {ex.Message}"); }
+                    });
+                }
             }
         }
 
@@ -622,26 +672,39 @@ namespace xBackup.GDrive
                             var rules = ParseExclusionSets(_settings);
                             foreach (var k in ready)
                             {
-                                if (ct.IsCancellationRequested) break;
+                                if (ct.IsCancellationRequested || _isOffline) break;
                                 if (!_pendingWatchEvents.TryRemove(k, out var item)) continue;
                                 if (!File.Exists(item.FullPath)) continue;
 
                                 var fi = new FileInfo(item.FullPath);
                                 if (IsFileExcluded(item.RelPath, fi.Length, rules)) continue;
 
-                                string targetFolderId = await ResolveMappingTargetFolderIdAsync(item.Mapping, ct).ConfigureAwait(false);
-                                var (remoteFiles, remoteFolders) = _store.BuildSubtreeIndex(targetFolderId);
-                                remoteFiles.TryGetValue(item.RelPath, out var remoteMatch);
-
-                                var lf = new EnumeratedLocalFile
+                                try
                                 {
-                                    FullPath = item.FullPath,
-                                    RelativePath = item.RelPath,
-                                    Size = fi.Length,
-                                    LastWriteTimeUtc = fi.LastWriteTimeUtc
-                                };
+                                    string targetFolderId = await ResolveMappingTargetFolderIdAsync(item.Mapping, ct).ConfigureAwait(false);
+                                    var (remoteFiles, remoteFolders) = _store.BuildSubtreeIndex(targetFolderId);
+                                    remoteFiles.TryGetValue(item.RelPath, out var remoteMatch);
 
-                                await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatch, remoteFolders, ct).ConfigureAwait(false);
+                                    var lf = new EnumeratedLocalFile
+                                    {
+                                        FullPath = item.FullPath,
+                                        RelativePath = item.RelPath,
+                                        Size = fi.Length,
+                                        LastWriteTimeUtc = fi.LastWriteTimeUtc
+                                    };
+
+                                    await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatch, remoteFolders, ct).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    throw;
+                                }
+                                catch (Exception ex) when (IsTransientNetworkException(ex))
+                                {
+                                    _pendingWatchEvents[k] = (item.Mapping, item.FullPath, item.RelPath, DateTime.UtcNow.AddSeconds(10));
+                                    Log("WARN", $"Real-time file upload queue warning (retrying in 10s): {ex.Message}");
+                                    break;
+                                }
                             }
                             EmitSnapshot();
                         }
@@ -670,6 +733,7 @@ namespace xBackup.GDrive
                 {
                     _isOffline = true;
                     _offlineSinceUtc = DateTime.UtcNow;
+                    _onlineEvent.Reset();
                     Log("WARN", "Network connection lost — pausing Google Drive uploads until online.");
                     EmitSnapshot();
                 }
@@ -681,11 +745,32 @@ namespace xBackup.GDrive
                 TimeSpan outage = _offlineSinceUtc.HasValue ? DateTime.UtcNow - _offlineSinceUtc.Value : TimeSpan.Zero;
                 _isOffline = false;
                 _offlineSinceUtc = null;
+                _onlineEvent.Set();
 
                 if (outage >= ReconnectRescanThreshold)
                 {
-                    Log("INFO", $"Network restored after {outage.TotalMinutes:F1} min outage (>=5 min) — running delta catch-up sync.");
-                    _ = Task.Run(() => RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Reconnect after >5 min outage"));
+                    if (_isSyncing)
+                    {
+                        _pendingReconnectCatchup = true;
+                        Log("INFO", $"Network restored after {outage.TotalMinutes:F1} min outage (>=5 min) — active sync will resume and run a follow-up catch-up pass when finished.");
+                        EmitSnapshot();
+                    }
+                    else
+                    {
+                        Log("INFO", $"Network restored after {outage.TotalMinutes:F1} min outage (>=5 min) — waiting for network readiness, then running delta catch-up sync.");
+                        var engineToken = _engineCts?.Token ?? CancellationToken.None;
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await Task.Delay(4000, engineToken).ConfigureAwait(false);
+                                await WaitForGoogleReachableAsync(TimeSpan.FromSeconds(45), engineToken).ConfigureAwait(false);
+                                await RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Reconnect after >5 min outage").ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) { }
+                            catch (Exception ex) { Log("WARN", $"Reconnect catch-up trigger warning: {ex.Message}"); }
+                        });
+                    }
                 }
                 else
                 {
@@ -693,6 +778,56 @@ namespace xBackup.GDrive
                     EmitSnapshot();
                 }
             }
+        }
+
+        private async Task WaitForOnlineAndReachableAsync(CancellationToken ct)
+        {
+            while (_isOffline)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+            }
+            await WaitForGoogleReachableAsync(TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
+        }
+
+        private static async Task WaitForGoogleReachableAsync(TimeSpan maxWait, CancellationToken ct)
+        {
+            var deadline = DateTime.UtcNow + maxWait;
+            while (DateTime.UtcNow < deadline)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var tcp = new TcpClient();
+                    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    connectCts.CancelAfter(TimeSpan.FromSeconds(3));
+                    await tcp.ConnectAsync("www.googleapis.com", 443, connectCts.Token).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    await Task.Delay(2000, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static bool IsTransientNetworkException(Exception ex)
+        {
+            for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+            {
+                if (cur is HttpRequestException or SocketException)
+                    return true;
+                if (cur.Message.Contains("unreachable network", StringComparison.OrdinalIgnoreCase) ||
+                    cur.Message.Contains("No such host", StringComparison.OrdinalIgnoreCase) ||
+                    cur.Message.Contains("actively refused", StringComparison.OrdinalIgnoreCase) ||
+                    cur.Message.Contains("connection was aborted", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         private static bool HasAnyCredentials(GDriveSettings s) =>
@@ -826,6 +961,7 @@ namespace xBackup.GDrive
         public void Dispose()
         {
             StopEngine();
+            _onlineEvent.Dispose();
             _api.Dispose();
             _store.Dispose();
             _syncGate.Dispose();

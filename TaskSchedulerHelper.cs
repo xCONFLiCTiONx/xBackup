@@ -1,9 +1,14 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 
 namespace xBackup
 {
+    public sealed record WakeTimerStatus(bool IsEnabled, string ActivePlanName, string SettingLabel, string Detail);
+
     public static class TaskSchedulerHelper
     {
         public const string TaskName = "SmartPersonalBackupEngine";
@@ -41,6 +46,11 @@ namespace xBackup
 
         public static string GetTaskStatusSummary()
         {
+            var wake = GetWakeTimerStatus();
+            string wakeText = wake.IsEnabled
+                ? "Wake Timers: Enabled"
+                : $"Wake Timers: BLOCKED ({wake.SettingLabel} on {wake.ActivePlanName})";
+
             try
             {
                 string script = $@"
@@ -52,12 +62,108 @@ $next = if ($info -and $info.NextRunTime) {{ $info.NextRunTime.ToString('g') }} 
 $last = if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) {{ $info.LastRunTime.ToString('g') }} else {{ 'Never' }};
 $code = if ($info) {{ $info.LastTaskResult }} else {{ 0 }};
 Write-Output ""Active | Next: $next | Last: $last (code $code) | Limit: $limit"";";
-                return VhdxManager.RunPowerShell(script, 15000).Trim();
+                string taskText = VhdxManager.RunPowerShell(script, 15000).Trim();
+                return $"{taskText} | {wakeText}";
             }
             catch
             {
-                return DoesTaskExist() ? "Registered (Daily at 12:00 AM)" : "Not registered";
+                string baseText = DoesTaskExist() ? "Registered (Daily at 12:00 AM)" : "Not registered";
+                return $"{baseText} | {wakeText}";
             }
+        }
+
+        public static WakeTimerStatus GetWakeTimerStatus()
+        {
+            try
+            {
+                var (exitCode, stdout, stderr) = RunPowerCfg("/q SCHEME_CURRENT SUB_SLEEP RTCWAKE");
+                if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                {
+                    string err = string.IsNullOrWhiteSpace(stderr) ? $"exit {exitCode}" : stderr.Trim();
+                    return new WakeTimerStatus(false, "Unknown", "Unknown", $"Unable to query powercfg ({err}).");
+                }
+
+                string planName = "Current Plan";
+                var planMatch = Regex.Match(stdout, @"Power Scheme GUID:\s*[0-9a-fA-F-]+\s*\((.+?)\)");
+                if (planMatch.Success)
+                {
+                    planName = planMatch.Groups[1].Value.Trim();
+                }
+
+                int acIndex = -1;
+                var acMatch = Regex.Match(stdout, @"Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)");
+                if (acMatch.Success && int.TryParse(acMatch.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int parsed))
+                {
+                    acIndex = parsed;
+                }
+
+                string label = acIndex switch
+                {
+                    0 => "Disable",
+                    1 => "Enable",
+                    2 => "Important Wake Timers Only",
+                    _ => acIndex >= 0 ? $"Index {acIndex}" : "Unknown"
+                };
+
+                bool enabled = acIndex == 1;
+                string detail = enabled
+                    ? $"Windows Wake Timers are enabled on '{planName}'."
+                    : $"Windows Wake Timers are set to '{label}' on '{planName}'. Scheduled tasks cannot wake the PC unless set to 'Enable'.";
+
+                return new WakeTimerStatus(enabled, planName, label, detail);
+            }
+            catch (Exception ex)
+            {
+                return new WakeTimerStatus(false, "Unknown", "Unknown", $"Error checking wake timers: {ex.Message}");
+            }
+        }
+
+        public static bool EnableWakeTimersOnActivePlan(out string detail)
+        {
+            try
+            {
+                var (c1, _, e1) = RunPowerCfg("/setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 1");
+                var (c2, _, e2) = RunPowerCfg("/setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 1");
+                var (c3, _, e3) = RunPowerCfg("/setactive SCHEME_CURRENT");
+
+                var status = GetWakeTimerStatus();
+                if (c1 == 0 && c2 == 0 && c3 == 0 && status.IsEnabled)
+                {
+                    detail = $"Enabled Windows Wake Timers (RTCWAKE=Enable) on active power plan '{status.ActivePlanName}'.";
+                    AppLogger.Info("POWER", detail);
+                    return true;
+                }
+
+                string errs = string.Join("; ", new[] { e1, e2, e3 }.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()));
+                detail = $"Could not enable Windows Wake Timers on '{status.ActivePlanName}' (current={status.SettingLabel}). {errs}".Trim();
+                AppLogger.Warn("POWER", detail);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                detail = $"Failed to update Windows Wake Timers: {ex.Message}";
+                AppLogger.Error("POWER", detail);
+                return false;
+            }
+        }
+
+        private static (int ExitCode, string StdOut, string StdErr) RunPowerCfg(string arguments)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powercfg",
+                Arguments = arguments,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return (-1, string.Empty, "Failed to start powercfg.");
+            string stdout = p.StandardOutput.ReadToEnd();
+            string stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit(10000);
+            return (p.ExitCode, stdout, stderr);
         }
 
         public static bool CreateDailyBackupTask()
@@ -143,6 +249,10 @@ Write-Output ""Active | Next: $next | Last: $last (code $code) | Limit: $limit""
                 AppLogger.Info("SCHEDULER", ok
                     ? $"Registered daily midnight task '{TaskName}' (WakeToRun=true, Limit=PT6H, Exe={exePath})."
                     : $"Failed to register task '{TaskName}' (exit {process?.ExitCode}).");
+                if (ok && !GetWakeTimerStatus().IsEnabled)
+                {
+                    EnableWakeTimersOnActivePlan(out _);
+                }
                 return ok;
             }
             catch (Exception ex)
