@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -17,6 +18,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Data.Sqlite;
+using xBackup.GDrive;
 using xBackup.Models;
 
 namespace xBackup
@@ -53,6 +55,10 @@ namespace xBackup
         private string _destinationRoot = string.Empty;
         private IntegrityCheckCycle _integrityCheckCycle = IntegrityCheckCycle.Disabled;
         private XServerSettings _xServerSettings = new();
+        private GDriveSettings _gdriveSettings = new();
+        private GDriveSyncEngine? _gdriveEngine;
+        private readonly ObservableCollection<GDriveFolderMapping> _gdriveMappings = [];
+        private bool _isTrayMode = false;
 
         private bool _isProcessing = false;
         private bool _isVerifying = false;
@@ -110,9 +116,10 @@ namespace xBackup
 
         public ICommand ShowWindowCommand { get; }
 
-        public MainWindow(bool silentMode)
+        public MainWindow(bool silentMode, bool trayMode = false)
         {
             _isSilentMode = silentMode;
+            _isTrayMode = trayMode;
             ShowWindowCommand = new RelayCommand(RestoreFromTray);
             InitializeComponent();
             DataContext = this;
@@ -122,7 +129,13 @@ namespace xBackup
             LoadWindowPlacementSettings();
             GlobalExclusions.Load();
             _xServerSettings = XServerSettings.Load();
+            _gdriveSettings = GDriveSettings.Load();
+            _gdriveEngine = new GDriveSyncEngine(_gdriveSettings);
+            _gdriveEngine.OnLog += (lvl, msg) => AppendLog($"[GDrive] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush);
+            _gdriveEngine.OnStatusChanged += OnGDriveStatusChanged;
+
             PopulateXServerFields();
+            PopulateGDriveFields();
             RefreshBackupScopesDisplay();
             UpdateDashboardSummary();
 
@@ -130,7 +143,18 @@ namespace xBackup
 
             _isInitializing = false;
             Loaded += MainWindow_Loaded;
+            StateChanged += MainWindow_StateChanged;
             Closing += MainWindow_Closing;
+        }
+
+        private void MainWindow_StateChanged(object? sender, EventArgs e)
+        {
+            if (!_isClosingInProgress && WindowState == WindowState.Minimized)
+            {
+                // Minimize silently to system tray with zero toast/balloon notifications
+                SaveWindowPlacementSettings();
+                Hide();
+            }
         }
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -151,6 +175,7 @@ namespace xBackup
             DashboardView.Visibility = tag == "Dashboard" ? Visibility.Visible : Visibility.Collapsed;
             HomePcView.Visibility = tag == "HomePc" ? Visibility.Visible : Visibility.Collapsed;
             XServerView.Visibility = tag == "XServer" ? Visibility.Visible : Visibility.Collapsed;
+            GDriveView.Visibility = tag == "GDrive" ? Visibility.Visible : Visibility.Collapsed;
             LogsView.Visibility = tag == "Logs" ? Visibility.Visible : Visibility.Collapsed;
             SettingsView.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
@@ -158,15 +183,19 @@ namespace xBackup
             {
                 case "Dashboard":
                     PageTitleText.Text = "Dashboard";
-                    PageSubtitleText.Text = "Automated incremental ReFS backups for Home-PC and xServer";
+                    PageSubtitleText.Text = "Automated incremental ReFS backups for Home-PC, Server Backup, and Google Drive";
                     break;
                 case "HomePc":
                     PageTitleText.Text = "Home-PC Backup";
                     PageSubtitleText.Text = "Local drive scopes, ReFS VHDX container, restore, and integrity checks";
                     break;
                 case "XServer":
-                    PageTitleText.Text = "xServer Incremental Clone";
+                    PageTitleText.Text = "Server Backup";
                     PageSubtitleText.Text = "Daily SSH delta mirror onto a dedicated ReFS VHDX container";
+                    break;
+                case "GDrive":
+                    PageTitleText.Text = "Google Drive Offsite Backup";
+                    PageSubtitleText.Text = "Scan-once MD5 deduplicated offsite protection (Upload-Only by default)";
                     break;
                 case "Logs":
                     PageTitleText.Text = "Activity & Logs";
@@ -174,7 +203,7 @@ namespace xBackup
                     break;
                 case "Settings":
                     PageTitleText.Text = "Schedule & Settings";
-                    PageSubtitleText.Text = "Midnight wake task, dismount verification, and integrity policy";
+                    PageSubtitleText.Text = "System tray login autostart, midnight wake task, and integrity policy";
                     break;
             }
         }
@@ -376,11 +405,11 @@ namespace xBackup
                 if (_xServerSettings.LastBackupUtc.HasValue)
                 {
                     var local = _xServerSettings.LastBackupUtc.Value.ToLocalTime();
-                    TxtDashXServerStatus.Text = $"Last clone: {local:g} • {_xServerSettings.LastFilesUpdated:N0} updated, {_xServerSettings.LastFilesUnchanged:N0} unchanged";
+                    TxtDashXServerStatus.Text = $"Last backup: {local:g} • {_xServerSettings.LastFilesUpdated:N0} updated, {_xServerSettings.LastFilesUnchanged:N0} unchanged";
                 }
                 else
                 {
-                    TxtDashXServerStatus.Text = $"Last clone: {_xServerSettings.LastStatus} • Target: {_xServerSettings.VhdxFullPath}";
+                    TxtDashXServerStatus.Text = $"Last backup: {_xServerSettings.LastStatus} • Target: {_xServerSettings.VhdxFullPath}";
                 }
             });
         }
@@ -424,6 +453,11 @@ namespace xBackup
 
             Task.Run(RefreshTaskSchedulerStatusAsync);
             Task.Run(RefreshAllMountStatuses);
+
+            if (_gdriveEngine != null)
+            {
+                _ = Task.Run(() => _gdriveEngine.StartAsync());
+            }
         }
 
         private void RefreshAllMountStatuses()
@@ -472,10 +506,10 @@ namespace xBackup
             string label = !mounted ? "Unmounted" : (status == "Mounted" ? "Mounted" : $"Mounted ({status})");
             TxtXServerMountBadge.Text = label;
             TxtXServerMountBadge.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
-            DrawerXServerMountText.Text = $"xServer: {label}";
+            DrawerXServerMountText.Text = $"Server: {label}";
             DrawerXServerMountText.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
             BtnDashMountXServer.Content = mounted ? "Eject Drive" : "Mount Drive";
-            BtnToggleXServerMount.Content = mounted ? "Eject xServer Drive" : "Mount xServer Drive";
+            BtnToggleXServerMount.Content = mounted ? "Eject Server Drive" : "Mount Server Drive";
         }
 
         // =========================================================================
@@ -486,7 +520,9 @@ namespace xBackup
             if (_isCleanupDone) return;
             if (_isClosingInProgress) { e.Cancel = true; return; }
 
-            if (!_isSilentMode && !_isForceExit && (_isProcessing || _isVerifying))
+            // Closing the window always hides silently to the system tray (no toast notifications).
+            // Only MenuExit_Click or silent scheduled task completion triggers full application exit.
+            if (!_isForceExit)
             {
                 e.Cancel = true;
                 SaveWindowPlacementSettings();
@@ -498,6 +534,7 @@ namespace xBackup
             _isClosingInProgress = true;
             AppLogger.Info("APP", $"MainWindow_Closing started (silent={_isSilentMode}, forceExit={_isForceExit}).");
 
+            try { _gdriveEngine?.StopEngine(); } catch { }
             if (_isProcessing || _isVerifying)
             {
                 _cts?.Cancel();
@@ -545,10 +582,12 @@ namespace xBackup
 
             SaveWindowPlacementSettings();
             SyncXServerFieldsToSettings();
+            SyncGDriveFieldsToSettings();
 
             await Task.Run(ForceVerifyAllDismounted);
 
             watchdogCts.Cancel();
+            try { _gdriveEngine?.Dispose(); } catch { }
             _notifyIcon?.Dispose();
             _trayIcon?.Dispose();
             _trayIcon = null;
@@ -570,15 +609,33 @@ namespace xBackup
             AppLogger.Info("DISMOUNT", $"Pre-exit verification complete: Home-PC unmounted={homeOk}, xServer unmounted={xServerOk}.");
         }
 
-        private void RestoreFromTray()
+        public void RestoreFromTray()
         {
             if (_isClosingInProgress || _isCleanupDone) return;
+            ShowInTaskbar = true;
             Show();
             WindowState = WindowState.Normal;
+            DwmThemeHelper.ClampToWorkArea(this);
             Activate();
         }
 
         private void MenuShow_Click(object sender, RoutedEventArgs e) => RestoreFromTray();
+
+        private void MenuSyncGDrive_Click(object sender, RoutedEventArgs e) => TriggerGDriveSyncFromTray();
+
+        private void MenuToggleGDriveWatcher_Click(object sender, RoutedEventArgs e) => BtnGDriveToggleWatcher_Click(sender, e);
+
+        public void TriggerGDriveSyncFromTray()
+        {
+            if (_gdriveEngine == null || _gdriveEngine.IsSyncing) return;
+            _ = Task.Run(() => _gdriveEngine.RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Tray sync"));
+        }
+
+        public void TriggerScheduledRunFromIpc()
+        {
+            if (_isProcessing || _isVerifying) return;
+            ExecuteSilentScheduledBackup(stayInTrayAfter: true);
+        }
 
         private void MenuExit_Click(object sender, RoutedEventArgs e)
         {
@@ -602,7 +659,7 @@ namespace xBackup
         // =========================================================================
         // SILENT SCHEDULED EXECUTION (HOME-PC + XSERVER + VERIFIED DISMOUNT)
         // =========================================================================
-        public async void ExecuteSilentScheduledBackup()
+        public async void ExecuteSilentScheduledBackup(bool stayInTrayAfter = false)
         {
             AppLogger.Info("SCHEDULE", "=== Midnight silent scheduled backup started ===");
             DeleteCheckpoint();
@@ -629,19 +686,19 @@ namespace xBackup
                     // 2. xServer incremental ReFS clone
                     if (_xServerSettings.Enabled && !_cts.IsCancellationRequested)
                     {
-                        AppLogger.Info("SCHEDULE", "Phase 2/2: Starting xServer incremental ReFS clone...");
+                        AppLogger.Info("SCHEDULE", "Phase 2/2: Starting Server Backup...");
                         var engine = new XServerBackupEngine();
                         var xRes = await Task.Run(() => engine.RunIncrementalClone(
                             _xServerSettings,
                             forceDismountOnFinish: true,
                             _cts.Token,
-                            log: (lvl, msg) => AppendLog($"[xServer] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
+                            log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
                             progress: OnXServerProgress));
-                        AppLogger.Info("SCHEDULE", $"Phase 2/2 finished. Success={xRes.Success}, Summary='{xRes.Summary}', xServer VHDX verified unmounted={xRes.VhdxVerifiedUnmounted}.");
+                        AppLogger.Info("SCHEDULE", $"Phase 2/2 finished. Success={xRes.Success}, Summary='{xRes.Summary}', Server VHDX verified unmounted={xRes.VhdxVerifiedUnmounted}.");
                     }
                     else
                     {
-                        AppLogger.Info("SCHEDULE", "Phase 2/2 skipped (xServer backup disabled or cancelled).");
+                        AppLogger.Info("SCHEDULE", "Phase 2/2 skipped (Server Backup disabled or cancelled).");
                     }
                 }
                 catch (OperationCanceledException)
@@ -667,7 +724,15 @@ namespace xBackup
             }
 
             await Task.Delay(500);
-            Close();
+            if (!stayInTrayAfter)
+            {
+                _isForceExit = true;
+                Close();
+            }
+            else
+            {
+                AppLogger.Info("SCHEDULE", "Scheduled run complete; staying active in system tray.");
+            }
         }
 
         // =========================================================================
@@ -684,22 +749,22 @@ namespace xBackup
             PrgBar.Value = 0;
 
             _cts = new CancellationTokenSource();
-            using var keepAwake = new KeepAwakeSession("Manual Full Run (Home-PC + xServer)");
+            using var keepAwake = new KeepAwakeSession("Manual Full Run (Home-PC + Server Backup)");
 
             try
             {
-                AppendLog("Starting full backup cycle (Home-PC + xServer)...", AccentBrightBrush);
+                AppendLog("Starting full backup cycle (Home-PC + Server Backup)...", AccentBrightBrush);
                 await Task.Run(() => RunBackupEngine(_destinationRoot, _cts.Token, checkpoint: null, forceDismountOnFinish: false));
 
                 if (_xServerSettings.Enabled && !_cts.IsCancellationRequested)
                 {
-                    AppendLog("Starting xServer incremental ReFS clone...", AccentBrightBrush);
+                    AppendLog("Starting Server Backup...", AccentBrightBrush);
                     var engine = new XServerBackupEngine();
                     await Task.Run(() => engine.RunIncrementalClone(
                         _xServerSettings,
                         forceDismountOnFinish: false,
                         _cts.Token,
-                        log: (lvl, msg) => AppendLog($"[xServer] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
+                        log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
                         progress: OnXServerProgress));
                 }
             }
@@ -764,7 +829,7 @@ namespace xBackup
             if (_isProcessing || _isVerifying) return;
 
             SyncXServerFieldsToSettings();
-            SetUiState(processing: true, statusLabel: "xServer Clone");
+            SetUiState(processing: true, statusLabel: "Server Backup");
             PrgBar.Value = 0;
             PrgBar.Maximum = 100;
             _cts = new CancellationTokenSource();
@@ -776,15 +841,15 @@ namespace xBackup
                     _xServerSettings,
                     forceDismountOnFinish: false,
                     _cts.Token,
-                    log: (lvl, msg) => AppendLog($"[xServer] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
+                    log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
                     progress: OnXServerProgress));
 
-                AppendLog(res.Success ? $"xServer clone complete: {res.Summary}" : $"xServer clone ended: {res.Summary}",
+                AppendLog(res.Success ? $"Server Backup complete: {res.Summary}" : $"Server Backup ended: {res.Summary}",
                     res.Success ? SuccessBrushColor : DangerBrushColor);
             }
             catch (OperationCanceledException)
             {
-                AppendLog("xServer clone cancelled by user.", AccentBrightBrush);
+                AppendLog("Server Backup cancelled by user.", AccentBrightBrush);
             }
             finally
             {
@@ -802,7 +867,7 @@ namespace xBackup
             {
                 PrgBar.Maximum = 100;
                 PrgBar.Value = Math.Clamp(p.Percent, 0, 100);
-                TxtProgressDetails.Text = $"[xServer • {p.Stage}] {p.CurrentItem}";
+                TxtProgressDetails.Text = $"[Server • {p.Stage}] {p.CurrentItem}";
                 TxtProgressDetails.Foreground = AccentBrightBrush;
                 LblScanned.Text = p.Scanned.ToString("N0");
                 LblBackedUp.Text = p.Updated.ToString("N0");
@@ -837,15 +902,15 @@ namespace xBackup
         private void BtnSaveXServerSettings_Click(object sender, RoutedEventArgs e)
         {
             SyncXServerFieldsToSettings();
-            AppendLog("xServer settings saved.", SuccessBrushColor);
-            DarkMessageBox.Show("xServer clone settings have been saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppendLog("Server Backup settings saved.", SuccessBrushColor);
+            DarkMessageBox.Show("Server Backup settings have been saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         private void BtnBrowseXServerDest_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog
             {
-                Title = "Select xServer ReFS Container Folder",
+                Title = "Select Server Backup ReFS Container Folder",
                 InitialDirectory = Directory.Exists(TxtXServerDestRoot.Text) ? TxtXServerDestRoot.Text : Environment.GetFolderPath(Environment.SpecialFolder.MyComputer)
             };
             if (dialog.ShowDialog() == true)
@@ -871,26 +936,26 @@ namespace xBackup
                 {
                     if (!File.Exists(vhdxPath))
                     {
-                        AppendLog($"Creating xServer ReFS container ({_xServerSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
+                        AppendLog($"Creating Server Backup ReFS container ({_xServerSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
                         await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, _xServerSettings.ContainerSizeGb, _xServerSettings.MountDriveLetter, "xServerReFS"));
                     }
                     string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, _xServerSettings.MountDriveLetter));
                     UpdateXServerMountUi(letter);
-                    AppendLog($"xServer ReFS container mounted at {letter}", SuccessBrushColor);
+                    AppendLog($"Server Backup ReFS container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
                 else
                 {
-                    AppendLog("Dismounting xServer ReFS container...", AccentBrightBrush);
-                    bool ok = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, "xServer", null));
+                    AppendLog("Dismounting Server Backup ReFS container...", AccentBrightBrush);
+                    bool ok = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, "Server Backup", null));
                     UpdateXServerMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath));
-                    AppendLog(ok ? "xServer ReFS container verified unmounted." : "Warning: xServer container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
+                    AppendLog(ok ? "Server Backup ReFS container verified unmounted." : "Warning: Server Backup container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
                 }
             }
             catch (Exception ex)
             {
-                AppendLog($"xServer mount/eject error: {ex.Message}", DangerBrushColor);
-                DarkMessageBox.Show(ex.Message, "xServer Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                AppendLog($"Server Backup mount/eject error: {ex.Message}", DangerBrushColor);
+                DarkMessageBox.Show(ex.Message, "Server Backup Container Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
@@ -1059,12 +1124,37 @@ namespace xBackup
         {
             bool exists = TaskSchedulerHelper.DoesTaskExist();
             string summary = TaskSchedulerHelper.GetTaskStatusSummary();
+            bool trayExists = TaskSchedulerHelper.DoesLoginTrayTaskExist();
+            string traySummary = TaskSchedulerHelper.GetLoginTrayTaskSummary();
             Dispatcher.Invoke(() =>
             {
                 BtnScheduleTask.Content = exists ? "Unregister Midnight Task" : "Register Midnight Wake Task";
                 TxtSchedulerSummary.Text = summary;
                 TxtDashScheduleInfo.Text = summary;
+                BtnToggleTrayAutostart.Content = trayExists ? "Disable Run in Tray at Login" : "Enable Run in Tray at Login";
+                TxtTrayAutostartSummary.Text = traySummary;
             });
+        }
+
+        private void BtnToggleTrayAutostart_Click(object sender, RoutedEventArgs e)
+        {
+            if (!TaskSchedulerHelper.IsRunningAsAdmin())
+            {
+                DarkMessageBox.Show("Administrator privileges are required to manage login autostart tasks.", "Admin Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (TaskSchedulerHelper.DoesLoginTrayTaskExist())
+            {
+                TaskSchedulerHelper.DeleteLoginTrayTask();
+                AppendLog("Disabled login system tray autostart task.", AccentBrightBrush);
+            }
+            else
+            {
+                bool ok = TaskSchedulerHelper.CreateLoginTrayTask();
+                AppendLog(ok ? "Enabled elevated system tray autostart at Windows login (--tray)." : "Failed to enable login tray autostart.", ok ? SuccessBrushColor : DangerBrushColor);
+            }
+            Task.Run(RefreshTaskSchedulerStatusAsync);
         }
 
         private void BtnScheduleTask_Click(object sender, RoutedEventArgs e)
@@ -2327,6 +2417,393 @@ namespace xBackup
                     LogScrollViewer.ScrollToEnd();
                 });
             }
+        }
+
+        // =========================================================================
+        // GOOGLE DRIVE OFFSITE BACKUP HANDLERS
+        // =========================================================================
+        private void PopulateGDriveFields()
+        {
+            TxtGDriveClientId.Text = _gdriveSettings.ClientId;
+            TxtGDriveClientSecret.Text = _gdriveSettings.ClientSecret;
+            TxtGDriveCredJson.Text = _gdriveSettings.CredentialsJsonPath;
+            TxtGDriveApiKey.Text = _gdriveSettings.ApiKey;
+            TxtGDriveMaxFileMb.Text = _gdriveSettings.MaxFileSizeMb.ToString();
+            TxtGDriveExclFolders.Text = _gdriveSettings.ExcludeFolderNames;
+            TxtGDriveExclExts.Text = _gdriveSettings.ExcludeExtensions;
+            ChkGDriveFollowSymlinks.IsChecked = _gdriveSettings.FollowSymlinks;
+            ChkGDriveWatcher.IsChecked = _gdriveSettings.EnableRealtimeWatcher;
+            ChkGDriveSkipRemoteNewer.IsChecked = _gdriveSettings.ConflictPolicy == GDriveConflictStrategy.SkipIfRemoteNewer;
+
+            string rootName = string.IsNullOrWhiteSpace(_gdriveSettings.DefaultRemoteRootName)
+                ? "My Drive"
+                : _gdriveSettings.DefaultRemoteRootName;
+            TxtGDriveDefaultRoot.Text = $"{rootName} ({_gdriveSettings.DefaultRemoteRootId})";
+
+            foreach (ComboBoxItem item in CboGDriveMode.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), _gdriveSettings.Mode.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    item.IsSelected = true;
+                    break;
+                }
+            }
+
+            _gdriveMappings.Clear();
+            foreach (var m in _gdriveSettings.FolderMappings)
+            {
+                _gdriveMappings.Add(m);
+            }
+            GDriveMappingList.ItemsSource = _gdriveMappings;
+        }
+
+        private void SyncGDriveFieldsToSettings()
+        {
+            if (TxtGDriveClientId == null) return;
+
+            _gdriveSettings.ClientId = TxtGDriveClientId.Text.Trim();
+            _gdriveSettings.ClientSecret = TxtGDriveClientSecret.Text.Trim();
+            _gdriveSettings.CredentialsJsonPath = TxtGDriveCredJson.Text.Trim();
+            _gdriveSettings.ApiKey = TxtGDriveApiKey.Text.Trim();
+
+            if (int.TryParse(TxtGDriveMaxFileMb.Text.Trim(), out int maxMb) && maxMb >= 0)
+                _gdriveSettings.MaxFileSizeMb = maxMb;
+
+            _gdriveSettings.ExcludeFolderNames = TxtGDriveExclFolders.Text.Trim();
+            _gdriveSettings.ExcludeExtensions = TxtGDriveExclExts.Text.Trim();
+            _gdriveSettings.FollowSymlinks = ChkGDriveFollowSymlinks.IsChecked == true;
+            _gdriveSettings.EnableRealtimeWatcher = ChkGDriveWatcher.IsChecked == true;
+            _gdriveSettings.ConflictPolicy = ChkGDriveSkipRemoteNewer.IsChecked == true
+                ? GDriveConflictStrategy.SkipIfRemoteNewer
+                : GDriveConflictStrategy.LocalWins;
+
+            if (CboGDriveMode.SelectedItem is ComboBoxItem modeItem &&
+                Enum.TryParse<GDriveSyncMode>(modeItem.Tag?.ToString(), true, out var parsedMode))
+            {
+                _gdriveSettings.Mode = parsedMode;
+            }
+
+            _gdriveSettings.FolderMappings = [.. _gdriveMappings];
+            _gdriveSettings.Save();
+            _gdriveEngine?.RefreshWatchers();
+        }
+
+        private void OnGDriveStatusChanged(GDriveEngineSnapshot snap)
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                string accountLabel = snap.IsConnected
+                    ? (string.IsNullOrWhiteSpace(snap.AccountDisplayName) ? snap.AccountEmail : $"{snap.AccountDisplayName} ({snap.AccountEmail})")
+                    : "Not connected";
+
+                TxtDashGDriveAccount.Text = accountLabel;
+                TxtGDriveAccountTitle.Text = accountLabel;
+
+                TxtDashGDriveBadge.Text = snap.StateLabel;
+                TxtGDriveEngineBadge.Text = snap.StateLabel;
+                Brush stateBrush = snap.IsOffline ? DangerBrushColor
+                    : snap.IsSyncing ? AccentBrightBrush
+                    : snap.IsConnected ? SuccessBrushColor
+                    : MutedBrushColor;
+                TxtDashGDriveBadge.Foreground = stateBrush;
+                TxtGDriveEngineBadge.Foreground = stateBrush;
+
+                DrawerGDriveStatusText.Text = $"GDrive: {snap.StateLabel}";
+                DrawerGDriveStatusText.Foreground = stateBrush;
+
+                if (snap.QuotaTotalBytes > 0)
+                {
+                    double pct = Math.Clamp(snap.QuotaUsedBytes * 100.0 / snap.QuotaTotalBytes, 0, 100);
+                    PrgGDriveQuota.Value = pct;
+                    TxtGDriveQuotaText.Text = $"Storage quota: {GDriveSyncEngine.FormatBytes(snap.QuotaUsedBytes)} / {GDriveSyncEngine.FormatBytes(snap.QuotaTotalBytes)} ({pct:F1}%) • {snap.IndexedRemoteCount:N0} remote items indexed";
+                }
+                else
+                {
+                    PrgGDriveQuota.Value = 0;
+                    TxtGDriveQuotaText.Text = snap.IsConnected
+                        ? $"{GDriveSyncEngine.FormatBytes(snap.QuotaUsedBytes)} used • {snap.IndexedRemoteCount:N0} remote items indexed"
+                        : "Storage quota: Connect to inspect";
+                }
+
+                string lastWhen = snap.LastSyncUtc.HasValue ? snap.LastSyncUtc.Value.ToLocalTime().ToString("g") : "Never";
+                int enabledFolders = _gdriveMappings.Count(m => m.IsEnabled);
+                TxtDashGDriveSummary.Text = $"{enabledFolders} folder(s) • Mode: {_gdriveSettings.Mode} • Last: {lastWhen} ({snap.LastSyncSummary})";
+                TxtGDriveLastSummary.Text = $"Last sync ({lastWhen}): {snap.LastSyncSummary}";
+
+                string watcherLabel = _gdriveEngine?.IsWatcherPaused == true ? "Resume Watcher" : "Pause Watcher";
+                BtnGDriveToggleWatcher.Content = watcherLabel;
+                BtnDashToggleGDriveWatcher.Content = watcherLabel;
+                if (_notifyIcon?.ContextMenu?.Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == "MenuToggleGDriveWatcher") is { } trayMenuItem)
+                {
+                    trayMenuItem.Header = _gdriveEngine?.IsWatcherPaused == true ? "Resume Offsite Watcher" : "Pause Offsite Watcher";
+                }
+
+                BtnGDriveSyncNow.IsEnabled = !snap.IsSyncing;
+                BtnDashSyncGDrive.IsEnabled = !snap.IsSyncing;
+                BtnGDriveForceRescan.IsEnabled = !snap.IsSyncing;
+
+                if (snap.IsSyncing && !_isProcessing && !_isVerifying)
+                {
+                    TxtProgressDetails.Text = $"[GDrive] {snap.StatusDetail}";
+                    TxtProgressDetails.Foreground = AccentBrightBrush;
+                    PrgBar.IsIndeterminate = snap.IsIndeterminate;
+                    if (!snap.IsIndeterminate) PrgBar.Value = snap.ProgressPercent;
+                    PrgWaiting.Visibility = Visibility.Visible;
+                }
+                else if (!snap.IsSyncing && !_isProcessing && !_isVerifying)
+                {
+                    PrgBar.IsIndeterminate = false;
+                    PrgWaiting.Visibility = Visibility.Collapsed;
+                    if (TxtProgressDetails.Text.StartsWith("[GDrive]", StringComparison.Ordinal))
+                    {
+                        TxtProgressDetails.Text = snap.StatusDetail;
+                        TxtProgressDetails.Foreground = MutedBrushColor;
+                    }
+                }
+            });
+        }
+
+        private void BtnDashConfigureGDrive_Click(object sender, RoutedEventArgs e)
+        {
+            NavGDrive.IsChecked = true;
+        }
+
+        private void BtnGDriveSyncNow_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null || _gdriveEngine.IsSyncing) return;
+            SyncGDriveFieldsToSettings();
+            _ = Task.Run(() => _gdriveEngine.RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Manual Delta Sync"));
+        }
+
+        private void BtnGDriveForceRescan_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null || _gdriveEngine.IsSyncing) return;
+            var res = DarkMessageBox.Show(
+                this,
+                "Rebuild the entire local Google Drive MD5 index from scratch?\n\nNormally unnecessary because xBackup uses fast delta tracking, but useful if you reorganized many folders directly on drive.google.com.",
+                "Force Full Remote Rescan",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (res != MessageBoxResult.Yes) return;
+
+            SyncGDriveFieldsToSettings();
+            _ = Task.Run(() => _gdriveEngine.RunReconcileAsync(forceFullRemoteBootstrap: true, triggerReason: "Forced Full Remote Index"));
+        }
+
+        private void BtnGDriveToggleWatcher_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            _gdriveEngine.SetWatcherPaused(!_gdriveEngine.IsWatcherPaused);
+        }
+
+        private void BtnGDriveAdvisor_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            var dlg = new OffsiteAdvisorWindow(_gdriveSettings, _gdriveEngine.IndexStore, _gdriveEngine.ApiClient)
+            {
+                Owner = this
+            };
+            if (dlg.ShowDialog() == true && dlg.AddedMappings.Count > 0)
+            {
+                int added = 0;
+                foreach (var newMap in dlg.AddedMappings)
+                {
+                    var existing = _gdriveMappings.FirstOrDefault(m =>
+                        string.Equals(m.LocalPath.TrimEnd('\\'), newMap.LocalPath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+                    if (existing != null)
+                    {
+                        existing.RemoteParentFolderId = newMap.RemoteParentFolderId;
+                        existing.RemoteTargetFolderName = newMap.RemoteTargetFolderName;
+                        existing.SyncDirectlyIntoParent = newMap.SyncDirectlyIntoParent;
+                        existing.RemoteDisplayPath = newMap.RemoteDisplayPath;
+                        existing.IsEnabled = true;
+                    }
+                    else
+                    {
+                        _gdriveMappings.Add(newMap);
+                        added++;
+                    }
+                }
+                SyncGDriveFieldsToSettings();
+                AppendLog($"[GDrive] Added {added} folder(s) from Smart Offsite Advisor.", SuccessBrushColor);
+                NavGDrive.IsChecked = true;
+            }
+        }
+
+        private void BtnGDrivePickDefaultRoot_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            var picker = new DriveFolderPickerWindow(
+                _gdriveEngine.IndexStore,
+                _gdriveEngine.ApiClient,
+                _gdriveSettings.DefaultRemoteRootId,
+                string.Empty,
+                syncDirectly: true,
+                pickSingleRootOnly: true)
+            {
+                Owner = this
+            };
+
+            if (picker.ShowDialog() == true)
+            {
+                _gdriveSettings.DefaultRemoteRootId = picker.SelectedParentFolderId;
+                _gdriveSettings.DefaultRemoteRootName = picker.ResolvedDisplayPath;
+                TxtGDriveDefaultRoot.Text = $"{picker.ResolvedDisplayPath} ({picker.SelectedParentFolderId})";
+                _gdriveSettings.Save();
+            }
+        }
+
+        private void BtnGDriveAddFolder_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            var dialog = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "Select Local Folder for Google Drive Offsite Backup"
+            };
+            if (dialog.ShowDialog() != true) return;
+
+            string localPath = dialog.FolderName;
+            if (_gdriveMappings.Any(m => string.Equals(m.LocalPath.TrimEnd('\\'), localPath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+            {
+                DarkMessageBox.Show(this, $"Folder is already in your Google Drive list:\n{localPath}", "Already Listed", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            string folderName = Path.GetFileName(localPath.TrimEnd('\\', '/'));
+            var picker = new DriveFolderPickerWindow(
+                _gdriveEngine.IndexStore,
+                _gdriveEngine.ApiClient,
+                _gdriveSettings.DefaultRemoteRootId,
+                folderName,
+                syncDirectly: false)
+            {
+                Owner = this
+            };
+
+            if (picker.ShowDialog() == true)
+            {
+                _gdriveMappings.Add(new GDriveFolderMapping
+                {
+                    LocalPath = localPath,
+                    DisplayName = folderName,
+                    RemoteParentFolderId = picker.SelectedParentFolderId,
+                    RemoteTargetFolderName = picker.TargetFolderName,
+                    SyncDirectlyIntoParent = picker.SyncDirectlyIntoParent,
+                    RemoteDisplayPath = picker.ResolvedDisplayPath,
+                    FollowSymlinks = _gdriveSettings.FollowSymlinks,
+                    IsEnabled = true
+                });
+                SyncGDriveFieldsToSettings();
+            }
+        }
+
+        private void BtnGDriveEditMappingDest_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null || sender is not Button btn || btn.Tag is not GDriveFolderMapping map) return;
+
+            var picker = new DriveFolderPickerWindow(
+                _gdriveEngine.IndexStore,
+                _gdriveEngine.ApiClient,
+                map.GetEffectiveRemoteParentId(_gdriveSettings.DefaultRemoteRootId),
+                string.IsNullOrWhiteSpace(map.RemoteTargetFolderName) ? map.DisplayName : map.RemoteTargetFolderName,
+                map.SyncDirectlyIntoParent)
+            {
+                Owner = this
+            };
+
+            if (picker.ShowDialog() == true)
+            {
+                map.RemoteParentFolderId = picker.SelectedParentFolderId;
+                map.RemoteTargetFolderName = picker.TargetFolderName;
+                map.SyncDirectlyIntoParent = picker.SyncDirectlyIntoParent;
+                map.RemoteDisplayPath = picker.ResolvedDisplayPath;
+                SyncGDriveFieldsToSettings();
+            }
+        }
+
+        private void BtnGDriveRemoveMapping_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn || btn.Tag is not GDriveFolderMapping map) return;
+            _gdriveMappings.Remove(map);
+            SyncGDriveFieldsToSettings();
+        }
+
+        private void BtnGDriveSaveSettings_Click(object sender, RoutedEventArgs e)
+        {
+            SyncGDriveFieldsToSettings();
+            AppendLog("[GDrive] Offsite settings saved.", SuccessBrushColor);
+            DarkMessageBox.Show(this, "Google Drive offsite settings saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private void BtnGDriveBrowseJson_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Select Google Cloud OAuth Credentials JSON",
+                Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*"
+            };
+            if (dialog.ShowDialog() == true)
+            {
+                TxtGDriveCredJson.Text = dialog.FileName;
+                SyncGDriveFieldsToSettings();
+            }
+        }
+
+        private async void BtnGDriveConnect_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            SyncGDriveFieldsToSettings();
+            BtnGDriveConnect.IsEnabled = false;
+            try
+            {
+                var (ok, msg) = await _gdriveEngine.ConnectAsync();
+                DarkMessageBox.Show(this, msg, ok ? "Google Drive Connected" : "Connection Failed",
+                    MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+                if (ok)
+                {
+                    _ = Task.Run(() => _gdriveEngine.RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Initial post-auth sync"));
+                }
+            }
+            finally
+            {
+                BtnGDriveConnect.IsEnabled = true;
+            }
+        }
+
+        private void BtnGDriveImportLegacy_Click(object sender, RoutedEventArgs e)
+        {
+            bool importedLegacy = GDriveSettings.TryMigrateFromLegacyGDriveSync(_gdriveSettings, out string legacyMsg);
+            string rcloneMsg = string.Empty;
+            bool importedRclone = !importedLegacy && GDriveSettings.TryImportFromRclone(_gdriveSettings, out rcloneMsg);
+
+            if (importedLegacy || importedRclone)
+            {
+                _gdriveSettings.Save();
+                PopulateGDriveFields();
+                string msg = importedLegacy ? $"Imported from GDriveSync: {legacyMsg}" : rcloneMsg;
+                AppendLog($"[GDrive] {msg}", SuccessBrushColor);
+                DarkMessageBox.Show(this, msg, "Credentials Imported", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                DarkMessageBox.Show(this, "No GDriveSync or rclone Google Drive credentials were found on this PC.", "Nothing Found", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+
+        private void BtnGDriveSignOut_Click(object sender, RoutedEventArgs e)
+        {
+            if (_gdriveEngine == null) return;
+            var res = DarkMessageBox.Show(
+                this,
+                "Sign out of Google Drive and clear the local OAuth token and Drive index cache?\n\nYour local and remote files will NOT be deleted.",
+                "Confirm Sign Out",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (res != MessageBoxResult.Yes) return;
+
+            _gdriveEngine.SignOut();
+            AppendLog("[GDrive] Signed out.", AccentBrightBrush);
         }
     }
 }

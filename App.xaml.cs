@@ -11,9 +11,13 @@ namespace xBackup
     public partial class App : Application
     {
         private static Mutex? _mutex;
+        private static CancellationTokenSource? _pipeCts;
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            bool silentMode = e.Args.Contains("--silent", StringComparer.OrdinalIgnoreCase);
+            bool trayMode = e.Args.Contains("--tray", StringComparer.OrdinalIgnoreCase);
+
             // Ensure the process is running with full Administrator privileges
             // (protects against parent processes setting __COMPAT_LAYER=RunAsInvoker)
             using (var identity = WindowsIdentity.GetCurrent())
@@ -46,12 +50,18 @@ namespace xBackup
                 }
             }
 
-            // Enforce Single Instance Configuration
+            // Enforce Single Instance Configuration with Named Pipe forwarding
             _mutex = new Mutex(true, "SmartPersonalBackupEngineMutexUnique", out bool isNewInstance);
             if (!isNewInstance)
             {
-                // Already active instance on system
-                DarkMessageBox.Show("Another instance of the Personal Backup Engine is already running.", "Engine Active", MessageBoxButton.OK, MessageBoxImage.Information);
+                if (silentMode)
+                {
+                    SingleInstancePipe.TrySendCommand("RUN_SCHEDULED");
+                }
+                else if (!trayMode)
+                {
+                    SingleInstancePipe.TrySendCommand("SHOW");
+                }
                 Current.Shutdown();
                 return;
             }
@@ -82,30 +92,49 @@ namespace xBackup
 
             base.OnStartup(e);
 
-            bool silentMode = e.Args.Contains("--silent", StringComparer.OrdinalIgnoreCase);
-            AppLogger.Info("APP", $"xBackup starting (silentMode={silentMode}, args='{string.Join(" ", e.Args)}').");
+            AppLogger.Info("APP", $"xBackup starting (silentMode={silentMode}, trayMode={trayMode}, args='{string.Join(" ", e.Args)}').");
 
-            var mainWindow = new MainWindow(silentMode);
+            var mainWindow = new MainWindow(silentMode, trayMode);
             Current.MainWindow = mainWindow;
 
-            if (!silentMode)
+            _pipeCts = new CancellationTokenSource();
+            SingleInstancePipe.StartServer(cmd =>
+            {
+                Current.Dispatcher.InvokeAsync(() =>
+                {
+                    switch (cmd)
+                    {
+                        case "SHOW":
+                            mainWindow.RestoreFromTray();
+                            break;
+                        case "RUN_SCHEDULED":
+                            mainWindow.TriggerScheduledRunFromIpc();
+                            break;
+                        case "SYNC_GDRIVE":
+                            mainWindow.TriggerGDriveSyncFromTray();
+                            break;
+                    }
+                });
+            }, _pipeCts.Token);
+
+            if (!silentMode && !trayMode)
             {
                 mainWindow.Show();
             }
             else
             {
-                mainWindow.Visibility = Visibility.Hidden;
-                mainWindow.Width = 0;
-                mainWindow.Height = 0;
                 mainWindow.ShowInTaskbar = false;
+                mainWindow.Visibility = Visibility.Hidden;
+                mainWindow.WindowState = WindowState.Normal;
                 mainWindow.Show();
                 mainWindow.Hide();
-
-                mainWindow.Width = 1040;
-                mainWindow.Height = 680;
                 mainWindow.ShowInTaskbar = true;
 
-                mainWindow.ExecuteSilentScheduledBackup();
+                if (silentMode)
+                {
+                    bool stayInTray = TaskSchedulerHelper.DoesLoginTrayTaskExist();
+                    mainWindow.ExecuteSilentScheduledBackup(stayInTrayAfter: stayInTray);
+                }
             }
         }
 
@@ -125,9 +154,17 @@ namespace xBackup
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try
+            {
+                _pipeCts?.Cancel();
+                _pipeCts?.Dispose();
+                _pipeCts = null;
+            }
+            catch { }
+
             if (_mutex != null)
             {
-                _mutex.ReleaseMutex();
+                try { _mutex.ReleaseMutex(); } catch { }
                 _mutex.Dispose();
             }
             base.OnExit(e);

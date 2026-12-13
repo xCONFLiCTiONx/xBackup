@@ -24,6 +24,7 @@ param(
     [string]$IsccPath  = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 )
 
+Clear-Host
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -35,11 +36,11 @@ $folderName    = "xBackup"
 $appName       = "xBackup"
 $installerBase = "xBackup-Setup"
 $exeName       = "xBackup.exe"
-$version       = "1.0.0"
+$version       = "1.1.0"
 $appId         = "E5F2C6A8-7D15-4B6E-8098-5D18C1F0E006"
-$description   = "Automated backup and snapshot management utility"
-$startupArgs   = ""
-$defStartup    = $false
+$description   = "Local ReFS, Server Backup, and Google Drive Offsite Backup Utility"
+$startupArgs   = "--tray"
+$defStartup    = $true
 $sourceDir     = Join-Path $env:LOCALAPPDATA "xPrograms\$folderName"
 $installDir    = Join-Path $env:ProgramFiles $folderName
 $repoIcon      = Join-Path $repoRoot "icon.ico"
@@ -147,14 +148,15 @@ $issLines = @(
     "Root: HKLM; Subkey: `"Software\xPrograms\{#AppFolderName}`"; ValueType: string; ValueName: `"Version`"; ValueData: `"{#AppVersion}`"; Flags: uninsdeletekey",
     "Root: HKLM; Subkey: `"Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}`"; ValueType: string; ValueName: `"`"; ValueData: `"{app}\{#AppExeName}`"; Flags: uninsdeletekey",
     "Root: HKLM; Subkey: `"Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}`"; ValueType: string; ValueName: `"Path`"; ValueData: `"{app}`"; Flags: uninsdeletekey",
-    "Root: HKCU; Subkey: `"Software\Microsoft\Windows\CurrentVersion\Run`"; ValueType: string; ValueName: `"{#AppFolderName}`"; ValueData: `"$startupCmd`"; Tasks: startupicon; Flags: uninsdeletevalue",
-    "Root: HKCU; Subkey: `"Software\Microsoft\Windows\CurrentVersion\Run`"; ValueType: none; ValueName: `"{#AppFolderName}`"; Flags: uninsdeletevalue",
-    "Root: HKCU; Subkey: `"Software\Microsoft\Windows\CurrentVersion\Run`"; ValueType: none; ValueName: `"{#AppName}`"; Flags: uninsdeletevalue",
+    "Root: HKCU; Subkey: `"Software\Microsoft\Windows\CurrentVersion\Run`"; ValueType: none; ValueName: `"{#AppFolderName}`"; Flags: deletevalue",
+    "Root: HKCU; Subkey: `"Software\Microsoft\Windows\CurrentVersion\Run`"; ValueType: none; ValueName: `"{#AppName}`"; Flags: deletevalue",
     "",
     "[Run]",
     "Filename: `"{app}\{#AppExeName}`"; Description: `"{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}`"; Flags: nowait postinstall skipifsilent shellexec",
     "",
     "[UninstallRun]",
+    "Filename: `"schtasks.exe`"; Parameters: `"/end /tn `"`"xBackupTrayAutostart`"`"`"; Flags: runhidden; RunOnceId: `"EndTrayTask_{#AppFolderName}`"",
+    "Filename: `"schtasks.exe`"; Parameters: `"/delete /tn `"`"xBackupTrayAutostart`"`" /F`"; Flags: runhidden; RunOnceId: `"DelTrayTask_{#AppFolderName}`"",
     "Filename: `"schtasks.exe`"; Parameters: `"/end /tn `"`"{#AppName}`"`"`"; Flags: runhidden; RunOnceId: `"EndTask_{#AppFolderName}`"",
     "Filename: `"taskkill.exe`"; Parameters: `"/F /IM {#AppExeName}`"; Flags: runhidden; RunOnceId: `"Kill_{#AppFolderName}`"",
     "",
@@ -170,6 +172,23 @@ $issLines = @(
     "  Exec('schtasks.exe', '/end /tn `"{#AppName}`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
     "  Exec('taskkill.exe', '/F /IM `"{#AppExeName}`"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
     "  Sleep(300);",
+    "end;",
+    "",
+    "procedure CurStepChanged(CurStep: TSetupStep);",
+    "var",
+    "  ResultCode: Integer;",
+    "  PsCmd: String;",
+    "begin",
+    "  if (CurStep = ssPostInstall) and WizardIsTaskSelected('startupicon') then",
+    "  begin",
+    "    PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command `"' +",
+    "      '& { `$act = New-ScheduledTaskAction -Execute ''' + ExpandConstant('{app}\{#AppExeName}') + ''' -Argument ''--tray''; ' +",
+    "      '`$trg = New-ScheduledTaskTrigger -AtLogOn -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name); ' +",
+    "      '`$pri = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest; ' +",
+    "      '`$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew; ' +",
+    "      'Register-ScheduledTask -TaskName ''xBackupTrayAutostart'' -Action `$act -Trigger `$trg -Principal `$pri -Settings `$set -Force | Out-Null }`"';",
+    "    Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
+    "  end;",
     "end;"
 )
 
@@ -231,13 +250,15 @@ if ($Install) {
         $wasRunning | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 400
     }
-    $p = Start-Process -FilePath $finalExe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" -Verb RunAs -Wait -PassThru
+    $p = Start-Process -FilePath $finalExe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/TASKS=startupicon" -Verb RunAs -Wait -PassThru
     if ($p.ExitCode -ne 0) {
         throw "Silent install failed with exit code $($p.ExitCode)"
     }
     if ($folderName -eq "DriveSentinel" -and $wasRunning) {
         & schtasks.exe /run /tn "DriveSentinel" 2>&1 | Out-Null
-    } elseif ($wasRunning -or $defStartup) {
+    } elseif ($defStartup) {
+        & schtasks.exe /run /tn "xBackupTrayAutostart" 2>&1 | Out-Null
+    } elseif ($wasRunning) {
         $installedExe = Join-Path $installDir $exeName
         if ($startupArgs) {
             Start-Process -FilePath $installedExe -ArgumentList $startupArgs

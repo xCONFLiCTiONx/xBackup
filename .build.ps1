@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Position=0)]
     [ValidateSet('Release', 'Debug')]
@@ -8,11 +8,14 @@ param(
 
     [switch]$Publish,
 
-    [switch]$SingleFile
+    [switch]$SingleFile,
+
+    [switch]$Run
 )
 
+Clear-Host
 $ErrorActionPreference = 'Stop'
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir = $PSScriptRoot
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "       xBackup Build Script            " -ForegroundColor Cyan
@@ -34,6 +37,10 @@ if ($Clean) {
     if (Test-Path "$ScriptDir\publish") { Remove-Item "$ScriptDir\publish" -Recurse -Force -ErrorAction SilentlyContinue }
     Write-Host "       Clean completed." -ForegroundColor Green
 }
+
+Write-Host "[Step] Stopping any running xBackup instances..." -ForegroundColor Yellow
+Get-Process -Name "xBackup" -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 300
 
 Write-Host "[Step] Restoring NuGet packages..." -ForegroundColor Yellow
 dotnet restore "$ScriptDir\xBackup.csproj"
@@ -59,7 +66,20 @@ if ($Configuration -eq "Release") {
         Start-Sleep -Milliseconds 300
         New-Item -ItemType Directory -Path $deployDir -Force | Out-Null
         Copy-Item -Path "$releaseBinDir\*" -Destination $deployDir -Recurse -Force
+        if (Test-Path "$ScriptDir\icon.ico") {
+            Copy-Item -Path "$ScriptDir\icon.ico" -Destination (Join-Path $deployDir "icon.ico") -Force
+        }
+        $deployedExe = Join-Path $deployDir "xBackup.exe"
+        $driveDll = Join-Path $deployDir "Google.Apis.Drive.v3.dll"
+        if (-not (Test-Path $deployedExe) -or -not (Test-Path $driveDll)) {
+            throw "Expected deployed artifacts missing in $deployDir"
+        }
         Write-Host "       Deployed to $deployDir" -ForegroundColor Green
+
+        if ($Run) {
+            Write-Host "[Step] Launching deployed xBackup.exe..." -ForegroundColor Yellow
+            Start-Process -FilePath $deployedExe
+        }
     }
 }
 

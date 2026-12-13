@@ -11,12 +11,14 @@
 
     <Window.Resources>
         <tb:TaskbarIcon x:Key="NotifyIcon"
-                        ToolTipText="xBackup — ReFS Backup Engine"
+                        ToolTipText="xBackup — Local, Server &amp; Google Drive Backup"
                         DoubleClickCommand="{Binding ShowWindowCommand}"
                         MenuActivation="RightClick">
             <tb:TaskbarIcon.ContextMenu>
                 <ContextMenu>
                     <MenuItem Header="Show xBackup" Click="MenuShow_Click"/>
+                    <MenuItem Header="Sync Google Drive Now" Click="MenuSyncGDrive_Click"/>
+                    <MenuItem x:Name="MenuToggleGDriveWatcher" Header="Pause Offsite Watcher" Click="MenuToggleGDriveWatcher_Click"/>
                     <MenuItem Header="Exit Application" Click="MenuExit_Click"/>
                 </ContextMenu>
             </tb:TaskbarIcon.ContextMenu>
@@ -42,7 +44,7 @@
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="xBackup" FontSize="17" FontWeight="Bold" Foreground="{StaticResource AppText}"/>
-                            <TextBlock Text="R E F S   B A C K U P" Foreground="{StaticResource Accent}" FontSize="9.5" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                            <TextBlock Text="L O C A L   &amp;   C L O U D" Foreground="{StaticResource Accent}" FontSize="9.5" FontWeight="SemiBold" Margin="0,2,0,0"/>
                         </StackPanel>
                     </StackPanel>
 
@@ -63,12 +65,13 @@
                     <Border Height="1" Background="{StaticResource PanelBorder}" Margin="2,0,2,14"/>
                 </StackPanel>
 
-                <!-- Bottom VHDX Mount Status Card -->
+                <!-- Bottom Status Card -->
                 <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="2,14,2,0">
                     <StackPanel>
                         <TextBlock x:Name="DrawerHomeMountText" Text="Home-PC: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="DrawerXServerMountText" Text="xServer: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Text="Administrator • Verified Dismount" FontSize="9.5" Foreground="{StaticResource Accent}" Margin="0,5,0,0"/>
+                        <TextBlock x:Name="DrawerXServerMountText" Text="Server: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="DrawerGDriveStatusText" Text="GDrive: Initializing..." FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="Administrator • System Tray Active" FontSize="9.5" Foreground="{StaticResource Accent}" Margin="0,5,0,0"/>
                     </StackPanel>
                 </Border>
 
@@ -97,7 +100,16 @@
                             <Path Data="M2,4 H22 V10 H2 V4 Z M4,6 V8 H6 V6 H4 Z M2,14 H22 V20 H2 V14 Z M4,16 V18 H6 V16 H4 Z"
                                   Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
                                   Width="16" Height="16" Stretch="Uniform" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="xServer Clone" VerticalAlignment="Center"/>
+                            <TextBlock Text="Server Backup" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton x:Name="NavGDrive" Style="{StaticResource NavButtonStyle}" Checked="Nav_Checked" Tag="GDrive">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Data="M19.35,10.04C18.67,6.59 15.64,4 12,4C9.11,4 6.6,5.64 5.35,8.04C2.34,8.36 0,10.91 0,14A6,6 0 0,0 6,20H19A5,5 0 0,0 24,15C24,12.36 21.95,10.22 19.35,10.04Z"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                  Width="16" Height="16" Stretch="Uniform" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Google Drive" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
@@ -138,7 +150,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock x:Name="PageTitleText" Text="Dashboard" FontSize="20" FontWeight="Bold"/>
-                    <TextBlock x:Name="PageSubtitleText" Text="Automated incremental ReFS backups for Home-PC and xServer" Foreground="{StaticResource MutedText}" FontSize="12" Margin="0,3,0,0"/>
+                    <TextBlock x:Name="PageSubtitleText" Text="Automated incremental ReFS backups for Home-PC, Server Backup, and Google Drive" Foreground="{StaticResource MutedText}" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="BtnStop" Content="Stop Active Job" Style="{StaticResource DangerButtonStyle}" Click="BtnStop_Click" IsEnabled="False" Margin="0,0,8,0"/>
@@ -182,7 +194,7 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- xServer Clone Card -->
+                        <!-- Server Backup Card -->
                         <Border Grid.Column="2" Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,10">
@@ -191,22 +203,48 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="XSERVER INCREMENTAL CLONE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                                        <TextBlock Text="SERVER BACKUP" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
                                         <TextBlock x:Name="TxtDashXServerTitle" Text="Not configured" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
                                     </StackPanel>
                                     <Border x:Name="BadgeXServerMount" Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
                                         <TextBlock x:Name="TxtXServerMountBadge" Text="Unmounted" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
                                     </Border>
                                 </Grid>
-                                <TextBlock x:Name="TxtDashXServerStatus" Text="Last clone: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
+                                <TextBlock x:Name="TxtDashXServerStatus" Text="Last backup: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
                                 <WrapPanel>
-                                    <Button x:Name="BtnDashRunXServer" Content="Clone xServer" Style="{StaticResource AccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,8,6"/>
+                                    <Button x:Name="BtnDashRunXServer" Content="Backup Server" Style="{StaticResource AccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,8,6"/>
                                     <Button x:Name="BtnDashMountXServer" Content="Mount Drive" Click="BtnToggleXServerMount_Click" Margin="0,0,8,6"/>
                                     <Button x:Name="BtnDashTestXServer" Content="Test SSH" Click="BtnTestXServer_Click" Margin="0,0,0,6"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
                     </Grid>
+
+                    <!-- Google Drive Offsite Backup Bento Card -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="GOOGLE DRIVE OFFSITE BACKUP" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                                    <TextBlock x:Name="TxtDashGDriveAccount" Text="Not connected" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                </StackPanel>
+                                <Border x:Name="BadgeGDriveState" Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
+                                    <TextBlock x:Name="TxtDashGDriveBadge" Text="Idle" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
+                                </Border>
+                            </Grid>
+                            <TextBlock x:Name="TxtDashGDriveSummary" Text="Scan-once MD5 offsite sync • Upload-Only protection" FontSize="11.5" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
+                            <WrapPanel>
+                                <Button x:Name="BtnDashSyncGDrive" Content="Sync Google Drive Now" Style="{StaticResource AccentButtonStyle}" Click="BtnGDriveSyncNow_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnDashToggleGDriveWatcher" Content="Pause Watcher" Click="BtnGDriveToggleWatcher_Click" Margin="0,0,8,6"/>
+                                <Button Content="Smart Offsite Advisor..." Click="BtnGDriveAdvisor_Click" Margin="0,0,8,6"/>
+                                <Button Content="Configure" Click="BtnDashConfigureGDrive_Click" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
 
                     <!-- Telemetry Bento Metrics Row -->
                     <UniformGrid Columns="5" Margin="0,0,0,14">
@@ -374,7 +412,7 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- TAB 3: XSERVER INCREMENTAL CLONE -->
+            <!-- TAB 3: SERVER BACKUP -->
             <ScrollViewer x:Name="XServerView" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <!-- SSH Target Card -->
@@ -386,7 +424,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="xServer SSH Connection &amp; Clone Policy" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Server SSH Connection &amp; Backup Policy" FontSize="14" FontWeight="SemiBold"/>
                                     <TextBlock Text="Pulls only new or modified files over SSH into a clean ReFS mirror container." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Button x:Name="BtnTestXServer" Grid.Column="1" Content="Test SSH Connection" Style="{StaticResource AccentButtonStyle}" Click="BtnTestXServer_Click"/>
@@ -401,7 +439,7 @@
                                     <ColumnDefinition Width="90"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="xServer Host / IP" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBlock Text="Server Host / IP" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                                     <TextBox x:Name="TxtXServerHost" Text=""/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
@@ -415,8 +453,8 @@
                             </Grid>
 
                             <WrapPanel>
-                                <CheckBox x:Name="ChkXServerEnabled" Content="Include xServer in daily midnight scheduled backup" IsChecked="True" Margin="0,0,22,6"/>
-                                <CheckBox x:Name="ChkXServerMirror" Content="Mirror deletions (keep clean exact clone)" IsChecked="True" Margin="0,0,0,6"/>
+                                <CheckBox x:Name="ChkXServerEnabled" Content="Include Server Backup in daily midnight scheduled task" IsChecked="True" Margin="0,0,22,6"/>
+                                <CheckBox x:Name="ChkXServerMirror" Content="Mirror deletions (keep exact server mirror)" IsChecked="True" Margin="0,0,0,6"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
@@ -424,7 +462,7 @@
                     <!-- ReFS Container Card -->
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="xServer ReFS Storage Container" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                            <TextBlock Text="Server ReFS Storage Container" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
                             <TextBlock Text="Destination Folder Root Path (stores xServerBackup.vhdx)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
@@ -480,16 +518,218 @@
                             <TextBox x:Name="TxtXServerExcludes" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,12"/>
 
                             <WrapPanel>
-                                <Button x:Name="BtnRunXServer" Content="Run xServer Clone Now" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,10,6"/>
-                                <Button x:Name="BtnToggleXServerMount" Content="Mount xServer Drive" Click="BtnToggleXServerMount_Click" Margin="0,0,10,6"/>
-                                <Button x:Name="BtnSaveXServerSettings" Content="Save xServer Settings" Style="{StaticResource AccentButtonStyle}" Click="BtnSaveXServerSettings_Click" Margin="0,0,0,6"/>
+                                <Button x:Name="BtnRunXServer" Content="Run Server Backup Now" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="BtnToggleXServerMount" Content="Mount Server Drive" Click="BtnToggleXServerMount_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="BtnSaveXServerSettings" Content="Save Server Settings" Style="{StaticResource AccentButtonStyle}" Click="BtnSaveXServerSettings_Click" Margin="0,0,0,6"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- TAB 4: ACTIVITY & LOGS -->
+            <!-- TAB 4: GOOGLE DRIVE OFFSITE BACKUP -->
+            <ScrollViewer x:Name="GDriveView" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!-- Offsite Status & Quick Actions -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="GOOGLE DRIVE OFFSITE ENGINE (SCAN-ONCE + MD5 DEDUPE)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                                    <TextBlock x:Name="TxtGDriveAccountTitle" Text="Not connected" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    <TextBlock x:Name="TxtGDriveQuotaText" Text="Storage quota: Connect to inspect" FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Border Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
+                                    <TextBlock x:Name="TxtGDriveEngineBadge" Text="Idle" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
+                                </Border>
+                            </Grid>
+
+                            <ProgressBar x:Name="PrgGDriveQuota" Height="5" Value="0" Maximum="100" Margin="0,0,0,10"/>
+                            <TextBlock x:Name="TxtGDriveLastSummary" Text="Last sync: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                            <WrapPanel>
+                                <Button x:Name="BtnGDriveSyncNow" Content="Sync Now (Delta)" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnGDriveSyncNow_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnGDriveToggleWatcher" Content="Pause Watcher" Click="BtnGDriveToggleWatcher_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnGDriveForceRescan" Content="Force Full Remote Rescan" Click="BtnGDriveForceRescan_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnGDriveAdvisor" Content="Smart Offsite Advisor..." Style="{StaticResource AccentButtonStyle}" Click="BtnGDriveAdvisor_Click" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Monitored Folders & Remote Destinations -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Monitored Local Folders &amp; Per-Folder Drive Destinations" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Follows NTFS junctions/symlinks. Each folder can target My Drive root or any custom Drive folder." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="+ Add Local Folder" Style="{StaticResource AccentButtonStyle}" Click="BtnGDriveAddFolder_Click"/>
+                            </Grid>
+
+                            <!-- Default Main Remote Backup Folder -->
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Default Main Drive Folder:" FontSize="11.5" Foreground="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <TextBox x:Name="TxtGDriveDefaultRoot" Grid.Column="1" IsReadOnly="True" Text="My Drive (root)"/>
+                                <Button Grid.Column="2" Content="Browse Drive..." Margin="8,0,0,0" Click="BtnGDrivePickDefaultRoot_Click"/>
+                            </Grid>
+
+                            <ItemsControl x:Name="GDriveMappingList" MaxHeight="220">
+                                <ItemsControl.Template>
+                                    <ControlTemplate TargetType="ItemsControl">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                            <ItemsPresenter/>
+                                        </ScrollViewer>
+                                    </ControlTemplate>
+                                </ItemsControl.Template>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#121214" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding LocalPath}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AppText}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding EffectiveSummary, StringFormat='→ {0}'}" FontSize="11" Foreground="{StaticResource Success}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <Button Content="Destination..." Padding="9,5" FontSize="11" Click="BtnGDriveEditMappingDest_Click" Tag="{Binding}" Margin="0,0,6,0"/>
+                                                    <Button Content="Remove" Padding="9,5" FontSize="11" Style="{StaticResource DangerButtonStyle}" Click="BtnGDriveRemoveMapping_Click" Tag="{Binding}"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Sync Policy & Slow Wi-Fi Safeguards -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Sync Policy &amp; Slow Wi-Fi Safeguards" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="150"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Sync Mode" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CboGDriveMode">
+                                        <ComboBoxItem Tag="UploadOnly" Content="Upload-Only (Safe Offsite Backup — Never Deletes/Downloads)" IsSelected="True"/>
+                                        <ComboBoxItem Tag="TwoWay" Content="Two-Way Sync (Upload + Download)"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Max File Size (MB, 0=Unlim)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveMaxFileMb" Text="100" HorizontalContentAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <WrapPanel Margin="0,0,0,10">
+                                <CheckBox x:Name="ChkGDriveFollowSymlinks" Content="Follow Junctions &amp; Symlinks" IsChecked="True" Margin="0,0,20,6"/>
+                                <CheckBox x:Name="ChkGDriveWatcher" Content="Real-Time Local File Watcher (No Remote Polling)" IsChecked="True" Margin="0,0,20,6"/>
+                                <CheckBox x:Name="ChkGDriveSkipRemoteNewer" Content="Do not overwrite if remote file is newer" IsChecked="True" Margin="0,0,0,6"/>
+                            </WrapPanel>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Excluded Folder Names (comma-separated)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveExclFolders" FontSize="11.5"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Excluded Extensions (comma-separated)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveExclExts" FontSize="11.5"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Button Content="Save Offsite Settings" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Left" Click="BtnGDriveSaveSettings_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Google Drive API Credentials & Account Auth -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16">
+                        <StackPanel>
+                            <TextBlock Text="Google Drive API Credentials &amp; Account Authentication" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBlock Text="Stored locally in %LOCALAPPDATA%\SmartBackupEngine (never committed to source)." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,0,0,10"/>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="OAuth Client ID" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveClientId"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="OAuth Client Secret" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveClientSecret"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Credentials JSON Path (Optional)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TxtGDriveCredJson"/>
+                                        <Button Grid.Column="1" Content="..." Width="36" Margin="6,0,0,0" Click="BtnGDriveBrowseJson_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="API Key (Optional Fallback)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveApiKey"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <WrapPanel>
+                                <Button x:Name="BtnGDriveConnect" Content="Connect / Authorize Google Drive" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnGDriveConnect_Click" Margin="0,0,8,6"/>
+                                <Button Content="Import from GDriveSync / rclone" Click="BtnGDriveImportLegacy_Click" Margin="0,0,8,6"/>
+                                <Button Content="Sign Out / Reset Token" Style="{StaticResource DangerButtonStyle}" Click="BtnGDriveSignOut_Click" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- TAB 5: ACTIVITY & LOGS -->
             <Border x:Name="LogsView" Grid.Row="1" Visibility="Collapsed" Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -520,9 +760,26 @@
                 </Grid>
             </Border>
 
-            <!-- TAB 5: SCHEDULE & SETTINGS -->
+            <!-- TAB 6: SCHEDULE & SETTINGS -->
             <ScrollViewer x:Name="SettingsView" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
+                    <!-- System Tray & Windows Login Autostart Card -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="System Tray &amp; Always-On Login Autostart" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="Runs xBackup silently in the system tray at Windows logon (elevated via Task Scheduler) so Google Drive local file watching stays active without UAC prompts. Closing or minimizing hides silently to tray with zero toast notifications." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,3,0,10" TextWrapping="Wrap"/>
+
+                            <Border Background="#121214" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                                <TextBlock x:Name="TxtTrayAutostartSummary" Text="Checking logon tray task..." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentBright}" TextWrapping="Wrap"/>
+                            </Border>
+
+                            <WrapPanel>
+                                <Button x:Name="BtnToggleTrayAutostart" Content="Enable Run in Tray at Login" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnToggleTrayAutostart_Click" Margin="0,0,10,6"/>
+                                <Button Content="Refresh Status" Click="BtnRefreshTask_Click" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Scheduled Task Card -->
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>

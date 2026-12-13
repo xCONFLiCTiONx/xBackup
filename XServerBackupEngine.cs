@@ -116,12 +116,12 @@ namespace xBackup
             string mountedDrive = string.Empty;
             bool mountedByUs = false;
 
-            using var keepAwake = new KeepAwakeSession("xServer Incremental Clone");
+            using var keepAwake = new KeepAwakeSession("Server Backup");
 
             try
             {
                 ct.ThrowIfCancellationRequested();
-                Log("INFO", $"Starting xServer incremental clone ({settings.Username}@{settings.Host} -> {vhdxPath})...");
+                Log("INFO", $"Starting Server Backup ({settings.Username}@{settings.Host} -> {vhdxPath})...");
                 ReportProgress("Connecting", $"Testing SSH to {settings.Host}...", 2);
 
                 var (connOk, connMsg) = TestConnection(settings);
@@ -139,18 +139,18 @@ namespace xBackup
 
                 if (!File.Exists(vhdxPath))
                 {
-                    Log("INFO", $"Creating xServer ReFS VHDX container ({settings.ContainerSizeGb} GB dynamic)...");
+                    Log("INFO", $"Creating Server ReFS VHDX container ({settings.ContainerSizeGb} GB dynamic)...");
                     ReportProgress("Container", "Creating ReFS VHDX container...", 5);
                     VhdxManager.EnsureVhdxExists(vhdxPath, settings.ContainerSizeGb, settings.MountDriveLetter, "xServerReFS");
-                    Log("INFO", "xServer ReFS VHDX container created successfully.");
+                    Log("INFO", "Server ReFS VHDX container created successfully.");
                 }
 
                 // Mount VHDX
                 string preStatus = VhdxManager.CheckVhdxMountStatus(vhdxPath);
-                ReportProgress("Container", "Mounting xServer ReFS container...", 8);
+                ReportProgress("Container", "Mounting Server ReFS container...", 8);
                 mountedDrive = VhdxManager.MountVhdxAndGetLetter(vhdxPath, settings.MountDriveLetter);
                 mountedByUs = (preStatus == "NotMounted");
-                Log("INFO", $"xServer ReFS VHDX mounted at {mountedDrive} (mountedByUs={mountedByUs})");
+                Log("INFO", $"Server ReFS VHDX mounted at {mountedDrive} (mountedByUs={mountedByUs})");
 
                 // Let ReFS stabilize
                 Thread.Sleep(1500);
@@ -266,7 +266,7 @@ namespace xBackup
                 }
                 else
                 {
-                    Log("INFO", "xServer clone is already 100% up-to-date. Zero files needed transfer.");
+                    Log("INFO", "Server Backup is already 100% up-to-date. Zero files needed transfer.");
                 }
 
                 // Step 5: Mirror deletions
@@ -327,7 +327,7 @@ namespace xBackup
                 settings.Save();
 
                 WriteReport(settings.DestinationRoot, result, errorDetails);
-                Log("INFO", $"xServer incremental clone finished: {result.Summary}");
+                Log("INFO", $"Server Backup finished: {result.Summary}");
                 ReportProgress("Complete", result.Summary, 100);
             }
             catch (OperationCanceledException)
@@ -338,7 +338,7 @@ namespace xBackup
                 result.Summary = "Cancelled by user.";
                 settings.LastStatus = "Cancelled";
                 settings.Save();
-                Log("WARN", "xServer incremental clone cancelled by user.");
+                Log("WARN", "Server Backup cancelled by user.");
                 throw;
             }
             catch (Exception ex)
@@ -349,16 +349,16 @@ namespace xBackup
                 result.Summary = $"Failed: {ex.Message}";
                 settings.LastStatus = $"Failed: {ex.Message}";
                 settings.Save();
-                Log("ERROR", $"xServer incremental clone failed: {ex.Message}");
+                Log("ERROR", $"Server Backup failed: {ex.Message}");
             }
             finally
             {
                 if (mountedByUs || forceDismountOnFinish)
                 {
-                    ReportProgress("Dismounting", "Verifying xServer ReFS container dismount...", 99);
+                    ReportProgress("Dismounting", "Verifying Server ReFS container dismount...", 99);
                     result.VhdxVerifiedUnmounted = VhdxManager.DismountVhdxVerified(
                         vhdxPath,
-                        "xServer",
+                        "Server Backup",
                         (msg, isWarn) => log?.Invoke(isWarn ? "WARN" : "INFO", msg));
                 }
                 else

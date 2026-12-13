@@ -65,5 +65,11 @@ TestResults/
 
 # Privacy: local configs, secrets, databases, keys, logs, installers
 settings.json
+gdrive_settings.json
+gdrive_token_data/
+token_data/
+offsite_scan_results.json
 *.db
+*.db-wal
+*.db-shm
 *.sqlite*
