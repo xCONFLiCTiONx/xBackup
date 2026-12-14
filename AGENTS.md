@@ -13,6 +13,47 @@
 - Treat Google Drive folder mappings as user-selected data. Explain clearly which files are uploaded and to which authorized account.
 - Avoid machine-specific instructions, usernames, home-directory paths, or references to private global agent instruction files in tracked project documentation.
 
+## Local backup architecture and correctness
+
+### Snapshot model
+- The local engine is an incremental-forever, catalog-based point-in-time backup system. The first successful snapshot captures all selected files; later snapshots store new or changed file versions while the SQLite catalog maps each recovery point to the applicable versions.
+- Do not turn daily snapshots into independent full copies or overwrite prior versions as a shortcut.
+- A snapshot is not complete until its file operations and catalog updates have succeeded. Failed or interrupted snapshots must remain distinguishable from completed recovery points and must be safely recoverable or cleanable.
+- Preserve source paths, relative backup paths, timestamps, sizes, hashes, change types, and snapshot associations consistently. Restore must use catalog relationships, not assumptions about folder names.
+- Keep deleted-file tracking scoped to the user's selected backup roots and exclusions. A missing or inaccessible source root must never be interpreted as proof that all its files were deleted.
+
+### Change detection
+- Current fast-path detection compares file size and last-write timestamp. This is efficient but can miss content changes when a file is rewritten with the same size and timestamp.
+- When changing change detection, provide a stronger verification mode or periodic source hashing so same-size/same-timestamp modifications can be detected. Make the performance cost clear; do not silently hash every large file on every daily run unless that behavior is explicitly selected.
+- Keep backup-content SHA-256 hashes and use them for integrity verification and restore validation.
+- A file can change while it is being copied. Where practical, capture source metadata before and after reading and reject/retry a copy if the source changed during the read. Never mark a partial or inconsistent copy as a valid completed version.
+- Preserve temporary-file-then-rename behavior. Clean up abandoned temporary files without deleting a previously valid version.
+
+### VHDX and filesystem behavior
+- The local backup container is a VHDX file hosted on the user's existing filesystem; the mounted virtual volume is formatted ReFS when supported, with the documented NTFS fallback.
+- Do not imply that the host drive itself must be ReFS. Do not assume the container is ReFS merely because creation was attempted; detect and report the actual formatted filesystem.
+- Keep VHDX mount, expansion, verification, and dismount operations guarded and logged. A failed dismount must be reported as a failure, not treated as success.
+- Avoid destructive formatting or initialization of an existing VHDX. Verify whether it is new and whether existing backup data must be preserved before any format operation.
+
+### Retention and merge-forward consolidation
+- Retention is intended to preserve the configured rolling window of completed point-in-time snapshots while reclaiming storage. Expired snapshots may contain the only physical copy of a file version still required by the oldest retained recovery point.
+- Before deleting an expired snapshot, identify every file version still needed by retained snapshots and promote/move those files into a retained snapshot location. Update the catalog to match the verified physical location.
+- **Data safety takes priority over reclaiming space.** If any required promotion, move, verification, or catalog update fails, do not delete the expired snapshot or its only remaining copy. Leave the old data intact, report the failure, and retry safely on a later run.
+- Never swallow promotion/move exceptions and then continue deleting the source snapshot. Record the affected file/version and stop or safely roll back that retention unit.
+- Make promotion crash-safe: use a staged destination (temporary name or equivalent), verify the destination exists and matches expected size/hash, update catalog references in a transaction or recoverable sequence, and only then remove the old copy when no remaining catalog entry references it.
+- Keep catalog and filesystem changes recoverable after power loss, process termination, cancellation, or a full VHDX. Cleanup must be idempotent and must not remove data still referenced by any completed snapshot.
+- Do not prune failed/running snapshots in a way that removes files referenced by completed snapshots. Check references before folder deletion.
+- Define and test boundary behavior for the retention cutoff (exactly N days old, date/time and midnight transitions). Use a consistent time basis and avoid ambiguous local-time comparisons where possible.
+- Retention must not leave the user with fewer than the intended recovery points merely because a consolidation step failed. Report retained snapshot count, expired count, promoted versions, reclaimed space when measurable, and failures.
+
+### Required local backup validation
+- Add automated tests for initial full backup, unchanged incremental run, modified/new/deleted files, excluded paths, missing source roots, locked files, interrupted/resumed backups, and same-size/same-timestamp content changes.
+- Add retention tests with files that are unchanged across many snapshots, files modified at different intervals, deleted files, and files whose only stored version is in an expiring snapshot.
+- Simulate failure and interruption during promotion, catalog update, folder deletion, and low-space conditions. Verify that every retained snapshot remains restorable and that no sole copy is deleted.
+- Test restore from the oldest and newest retained snapshots after multiple consecutive retention cycles. Verify restored content hashes, not just file existence.
+- Do not claim backup integrity or restore reliability based only on a successful backup run. Demonstrate successful restores and integrity checks.
+- Keep tests deterministic and isolated from real user backup data and real VHDX volumes where possible; use temporary test directories and injectable filesystem/storage abstractions.
+
 ## Google Drive API quotas, accounting, and safeguards
 
 ### Published baseline quotas
