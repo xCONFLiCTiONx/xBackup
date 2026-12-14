@@ -13,23 +13,6 @@
 - Treat Google Drive folder mappings as user-selected data. Explain clearly which files are uploaded and to which authorized account.
 - Avoid machine-specific instructions, usernames, home-directory paths, or references to private global agent instruction files in tracked project documentation.
 
-## Local backup invariants
-
-- **Incremental catalog model**: Keep daily snapshots incremental-forever via `BackupCatalog.db`; never convert daily snapshots into full copies or overwrite prior versions.
-- **Snapshot & deletion safety**: Never mark a snapshot `Complete` before all file operations and catalog updates succeed, and keep deleted-file tracking scoped to accessible roots/exclusions so missing drives or locked folders never trigger false deletions.
-- **Copy & restore integrity**: Preserve SHA-256 verification on copies and restores, mid-copy mutation checks, and temp-file-then-rename behavior.
-- **VHDX safety**: Never format an existing VHDX container, report the actual detected volume filesystem (`ReFS` vs `NTFS`), and treat failed dismounts as errors.
-- **Retention data safety**: Never delete an expired snapshot or its physical files if any promotion, verification, or catalog update fails; check catalog references before deleting any file or folder.
-
-## Google Drive quota & rate-limit invariants
-
-- Drive API quota is tied to the Google Cloud project (not Drive storage plans or Google AI Pro / Gemini subscriptions). Always label in-app API meters as **estimated / xBackup-observed**, since other clients using the same Cloud project share quota.
-- Keep `About.Get` (`storageQuota`) distinct from API request quota, preserve HTTP-layer quota accounting and HTTP 403/429 backoff (`Retry-After` + truncated exponential backoff with jitter), never retry permanent auth/permission/404 errors as rate-limit errors, and never delete local or remote data for quota recovery.
-- Verify official documentation before changing published quota constants (`1,000,000` units/min/project, `325,000` units/min/user/project):
-  - https://developers.google.com/workspace/drive/api/guides/quotas
-  - https://developers.google.com/workspace/drive/api/guides/handle-errors
-  - https://console.cloud.google.com/apis/api/drive.googleapis.com/quotas
-
 ## Engineering practices
 - Prefer incremental changes that preserve existing settings compatibility.
 - Keep OAuth credentials and tokens out of logs and exception messages.
