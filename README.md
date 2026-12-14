@@ -1,79 +1,108 @@
 # xBackup
 
-**xBackup is a fast, automated Windows backup engine that snapshots your PC and Linux home servers into isolated, ReFS-formatted VHDX virtual disk containers with point-in-time versioned restore.**
+**xBackup is a Windows backup and recovery application for local PCs, Linux servers, and optional Google Drive offsite storage.** It combines versioned local snapshots, ReFS-formatted VHDX containers, an SQLite catalog, incremental SSH-based server backups, and Google Drive synchronization in one dark-themed desktop application.
 
-Instead of scattering loose files across external drives or paying monthly cloud storage fees, xBackup combines block-cloned ReFS Dev Drive VHDX containers, a SQLite file-version catalog, smart developer exclusions, and incremental SSH server cloning inside a clean dark-themed desktop app.
+xBackup is built to solve a practical problem: keeping recoverable copies of important development and personal data without relying on a single backup destination or repeatedly copying unchanged files.
 
----
+## What it does
 
-## Why xBackup?
+### Local Windows backups
+- Creates expandable VHDX backup containers and formats them with ReFS.
+- Stores versioned snapshots and file metadata in an SQLite catalog.
+- Supports point-in-time restore of individual files and directories.
+- Uses incremental scanning and content hashes to avoid needlessly copying unchanged files.
+- Includes configurable exclusions for caches, temporary files, build output, and other noisy directories.
 
-- **Plain file copies waste space and lose history** — overwriting files gives you zero rollback if a file is corrupted or accidentally deleted.
-- **Cloud backup tools throttle speeds and charge recurring fees** — uploading hundreds of gigabytes over residential internet is slow and puts private files on third-party servers.
-- **Developer machines drown backups in noise** — browser caches, temp folders, `node_modules`, and `bin/`/`obj/` trees bloat backup sizes unnecessarily.
-- **xBackup keeps everything fast, local, and versioned** — storing incremental snapshots inside self-contained ReFS VHDX disks with verified dismount and built-in point-in-time recovery.
+### Linux / xServer backups
+- Connects to Linux hosts over SSH.
+- Scans configured remote paths and transfers changed data incrementally.
+- Stores the server backup in its own local VHDX container.
+- Avoids retransferring unchanged files between runs.
 
----
+### Optional Google Drive offsite backup
+- Connects to the user's Google account using OAuth 2.0.
+- Synchronizes configured local folder mappings with Google Drive.
+- Supports upload-only and two-way synchronization modes.
+- Maintains a local SQLite metadata index and uses the Google Drive Changes API for incremental remote change detection.
+- Uses resumable uploads and local file hashing to reduce unnecessary transfers.
+- Supports configurable conflict handling, exclusions, and safeguards around deletion.
 
-## Key Features
+Google Drive is optional. When enabled, files selected by configured folder mappings are transmitted to the Google account authorized during setup. Local VHDX backups and SSH backups remain separate destinations.
 
-- **ReFS & Dev Drive VHDX Containers** — Dynamically provisions expandable VHDX virtual disks formatted with Microsoft's Resilient File System (ReFS) and Dev Drive optimizations, then mounts on demand and verifies clean dismount when finished.
-- **SQLite Snapshot & Version Catalog** — Tracks every snapshot, file path, timestamp, hash, and change type in a dedicated SQLite catalog so you can browse historical versions and spot corrupted files.
-- **Point-in-Time Restore Browser** — Pick any historical snapshot in the built-in Restore Window to recover individual files or full directories back to their original paths or a custom target folder, preserving timestamps.
-- **Incremental xServer SSH Cloning** — Pulls incremental backups from a remote Linux or xServer host (such as `xserver.local`) over SSH into its own isolated VHDX container, transferring only changed files.
-- **Intelligent Real-Time Exclusions** — Automatically skips gigabytes of temporary files, logs, browser caches, swap files, and developer build folders (`node_modules`, `bin/`, `obj/`).
-- **Unattended Scheduling & Tray Operation** — Registers Windows Task Scheduler jobs (`WakeToRun`), prevents system sleep during active runs via `SetThreadExecutionState`, and minimizes cleanly to the system tray.
+## Privacy and security
 
----
+- No account is required for local or SSH backup features.
+- Google Drive access is opt-in and requires the user to configure OAuth credentials and authorize an account.
+- Google Drive OAuth tokens, settings, and the local Drive index are stored in the current Windows user's local application data directory, not in the repository.
+- The Drive integration currently requests Google's broad `drive` OAuth scope to support synchronization and management of selected Drive content. Review the requested permissions before authorizing.
+- The project does not intentionally implement analytics or telemetry. Review source code and dependencies before deploying in environments with strict privacy requirements.
+- Never commit OAuth client secrets, credentials JSON files, access/refresh tokens, local settings, databases, backup data, or signing certificates.
+- See [PRIVACY.md](PRIVACY.md) for the data-handling summary.
 
-## How It Works
+Default application data location: `%LOCALAPPDATA%\SmartBackupEngine\`
 
-1. **Configure Targets & Schedule** — Choose your local backup scope (such as your user profile and shared program data), VHDX destination path, optional SSH server settings, and daily schedule.
-2. **Mount & Snapshot** — xBackup mounts the ReFS VHDX container, scans for new or modified files while filtering out junk and build artifacts, and records a new snapshot in the SQLite catalog.
-3. **Clone Remote Servers (Optional)** — Connect over SSH to incrementally mirror your LAN Linux server into a dedicated VHDX container without re-copying unchanged data.
-4. **Verify Dismount & Restore Anytime** — When finished, xBackup verifies the VHDX is cleanly unmounted to protect against drive corruption, and lets you restore any file version on demand.
+This directory contains Google Drive settings, OAuth token data, the local Drive index database, and offsite scan results. Protect it as you would other application credentials and configuration.
 
----
+## Google Drive API quotas
 
-## Privacy & Security
+Google Drive API limits are assigned to the Google Cloud project used by the OAuth client. They are **not increased by a Google AI Pro / Gemini subscription**. Google storage capacity and API request quota are separate.
 
-- **100% Local Storage** — Your files and snapshots stay on your own drives and local network; nothing is ever uploaded to third-party cloud servers.
-- **Isolated VHDX Containers** — Keeping backups inside unmounted VHDX files reduces accidental modification and keeps backup volumes cleanly separated from everyday drives.
-- **Zero Telemetry & No Accounts** — Runs completely offline for local backups with no analytics, tracking, or required sign-ins.
-- **Open & Auditable** — Licensed under GPL-3.0 with transparent C# source code and local-only configuration.
+Current published Drive API limits:
 
----
+| Quota | Published limit |
+|---|---:|
+| Per project, per minute | 1,000,000 quota units |
+| Per user, per project, per minute | 325,000 quota units |
+| Daily project egress | 1 TiB (documented as not yet enforced) |
 
-## How It Compares
+Common method costs:
 
-| Capability | Typical Backup Utilities | xBackup |
-|---|---|---|
-| **Storage Format** | Loose folders or proprietary cloud blobs | Isolated, ReFS Dev Drive VHDX containers |
-| **Version History** | Overwrites files or requires paid tiers | Built-in SQLite snapshot & file-version catalog |
-| **Developer Exclusions** | Copies `node_modules`, `bin/`, and caches | Built-in smart exclusions for dev & temp noise |
-| **PC + Home Server** | Separate tools for Windows and Linux | Unified Windows PC snapshots + SSH server cloning |
+| Drive API operation | Quota units |
+|---|---:|
+| File metadata read (`files.get`, without media) | 5 |
+| File listing (`files.list`, `changes.list`) | 100 |
+| File create/update/edit | 50 |
+| `files.get` with media download | 5 |
+| `files.download` / export methods | 200 |
 
----
+These are Google's published baseline values; check the selected Cloud project's Quotas page for the actual limits assigned to that project. Other applications using the same project and Google account can also consume quota.
 
-## Tech Stack
+If Google returns HTTP 403 (user rate limit exceeded) or HTTP 429 (rate limit exceeded), clients should use truncated exponential backoff. See Google's [Drive API quotas](https://developers.google.com/workspace/drive/api/guides/quotas) and [error handling guide](https://developers.google.com/workspace/drive/api/guides/handle-errors).
 
-- **Framework**: .NET 8.0 Windows (WPF)
-- **Language**: C# 12
-- **Catalog**: SQLite (`Microsoft.Data.Sqlite`)
-- **System Integration**: Windows PowerShell / VHDX Volume Management, Task Scheduler, `H.NotifyIcon.Wpf`
+**Important:** xBackup's existing Drive storage indicator reports Google Drive storage consumption, not API request quota consumption. It does not currently display Google's authoritative live API quota usage. Any in-app request meter must be labelled as an estimate of xBackup-observed usage because the Drive API does not expose complete live quota consumption for a Cloud project.
 
-## Build & Install
+Check the quota assigned to your OAuth project's Drive API in the [Google Cloud Console](https://console.cloud.google.com/apis/api/drive.googleapis.com/quotas).
+
+## Requirements
+- Windows 10/11 (64-bit).
+- .NET 8 Windows Desktop runtime, unless using a self-contained publish.
+- Administrator privileges for VHDX mounting and management.
+- ReFS support for the VHDX backup-container workflow.
+- SSH access to a Linux server for optional server backups.
+- A Google Cloud project with the Google Drive API enabled and an OAuth client configured for optional Drive synchronization.
+
+## Build
 
 Run from the repository root in PowerShell:
 
 ```powershell
-# Build Release executable
+# Build Release executable and deploy locally
 .\.build.ps1
 
-# Build Windows installer (xBackup-Setup.exe)
+# Build a standalone single-file Windows x64 publish
+.\.build.ps1 -Publish -SingleFile
+
+# Build the Windows installer (requires Inno Setup 6)
 .\.build-Installer.ps1
 ```
 
-## License
+## Project layout
+- `GDrive/` — Google Drive API client, sync engine, local index, and offsite scanning.
+- `Models/` — snapshot, file-version, and backup data models.
+- `MainWindow.xaml*` — primary WPF application interface.
+- `Restore*` — point-in-time restore workflow.
+- `XServerBackupEngine.cs` — incremental SSH-based Linux server backup.
+- `BackupCatalog.cs` — local snapshot and version catalog.
 
-Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for details.
+## License
+Licensed under the [GNU General Public License v3.0](LICENSE).
