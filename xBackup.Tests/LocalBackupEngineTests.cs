@@ -334,5 +334,39 @@ namespace xBackup.Tests
             Assert.Contains(latest, x => x.file.SourcePath == f1);
             Assert.Contains(latest, x => x.file.SourcePath == f2);
         }
+
+        [Fact]
+        public void LowSpace_AbortsBeforeCreatingSnapshot()
+        {
+            using var ws = new TempWorkspace();
+            var t0 = new DateTime(2026, 1, 9, 12, 0, 0, DateTimeKind.Utc);
+            ws.WriteSourceFile(ws.SourceA, "file.txt", "data", t0);
+
+            var fs = new InterceptingBackupFileSystem
+            {
+                OnGetAvailableFreeSpace = _ => 100
+            };
+
+            var opts = CreateOptions(ws, t0, ws.SourceA);
+            opts.MinimumFreeSpaceBytes = 1024;
+
+            using var catalog = new BackupCatalog(ws.CatalogPath, openRetries: 1, retryDelayMs: 0);
+            var r = new LocalBackupEngine(fs).RunSnapshot(catalog, opts, CancellationToken.None);
+
+            Assert.True(r.AbortedLowSpace);
+            Assert.False(r.Completed);
+            Assert.Empty(catalog.GetCompletedSnapshots());
+        }
+
+        [Fact]
+        public void EnsureVhdxExists_RefusesToFormatExistingFile()
+        {
+            using var ws = new TempWorkspace();
+            string existingVhdx = Path.Combine(ws.BackupRoot, "Existing.vhdx");
+            File.WriteAllText(existingVhdx, "existing-backup-data");
+
+            Assert.Throws<InvalidOperationException>(() => VhdxManager.EnsureVhdxExists(existingVhdx, 20, "Z"));
+            Assert.Equal("existing-backup-data", File.ReadAllText(existingVhdx));
+        }
     }
 }

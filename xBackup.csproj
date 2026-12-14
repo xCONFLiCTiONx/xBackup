@@ -10,6 +10,11 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <AssemblyName>xBackup</AssemblyName>
     <RootNamespace>xBackup</RootNamespace>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <Product>xBackup</Product>
+    <Description>Local VHDX (ReFS/NTFS), Linux Server SSH, and Google Drive Offsite Backup Utility</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DefaultItemExcludes>$(DefaultItemExcludes);xBackup.Tests\**</DefaultItemExcludes>
   </PropertyGroup>

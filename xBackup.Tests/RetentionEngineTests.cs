@@ -250,6 +250,60 @@ namespace xBackup.Tests
             Assert.Equal(2, catalog.GetFilesAtSnapshot(s2.SnapshotId).Count);
         }
 
+        [Fact]
+        public void Retention_CatalogUpdateFailure_PreservesExpiredSnapshotAndSoleCopy()
+        {
+            using var ws = new TempWorkspace();
+            var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var sole = ws.WriteSourceFile(ws.SourceA, "sole.txt", "db-safety-bytes", t0);
+
+            using var catalog = new BackupCatalog(ws.CatalogPath, openRetries: 1, retryDelayMs: 0);
+            var backupEngine = new LocalBackupEngine();
+            var s1 = backupEngine.RunSnapshot(catalog, CreateOptions(ws, t0), CancellationToken.None);
+            var day40 = t0.AddDays(40);
+            var s2 = backupEngine.RunSnapshot(catalog, CreateOptions(ws, day40), CancellationToken.None);
+
+            // Inject a deterministic SQLite trigger failure on FileVersions UPDATE
+            using (var rawConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={ws.CatalogPath};Pooling=False"))
+            {
+                rawConn.Open();
+                using var cmd = rawConn.CreateCommand();
+                cmd.CommandText = "CREATE TRIGGER fail_fv_update BEFORE UPDATE ON FileVersions BEGIN SELECT RAISE(ABORT, 'Simulated catalog update failure'); END;";
+                cmd.ExecuteNonQuery();
+            }
+
+            var res = new RetentionEngine().RunRetention(catalog, ws.BackupRoot, 30, day40, CancellationToken.None);
+            Assert.False(res.Succeeded);
+            Assert.Equal(0, res.PrunedSnapshotCount);
+            Assert.Contains(catalog.GetCompletedSnapshots(), s => s.Id == s1.SnapshotId);
+
+            // Original version in s1 must remain intact
+            var v1 = catalog.GetFileVersionsForSnapshot(s1.SnapshotId).Single();
+            string s1Physical = Path.Combine(ws.BackupRoot, v1.BackupPath!);
+            Assert.True(File.Exists(s1Physical));
+            Assert.Equal(TempWorkspace.Sha256OfText("db-safety-bytes"), TempWorkspace.Sha256OfFile(s1Physical));
+
+            // Remove trigger and verify next retention run recovers cleanly and preserves restorability
+            using (var rawConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={ws.CatalogPath};Pooling=False"))
+            {
+                rawConn.Open();
+                using var cmd = rawConn.CreateCommand();
+                cmd.CommandText = "DROP TRIGGER fail_fv_update;";
+                cmd.ExecuteNonQuery();
+            }
+
+            var retry = new RetentionEngine().RunRetention(catalog, ws.BackupRoot, 30, day40, CancellationToken.None);
+            Assert.True(retry.Succeeded);
+            Assert.Equal(1, retry.PrunedSnapshotCount);
+
+            var errors = new System.Collections.Generic.List<string>();
+            var filesAtS2 = catalog.GetFilesAtSnapshot(s2.SnapshotId).Select(x => (x.file.SourcePath, x.version)).ToList();
+            new RestoreEngine(catalog, ws.BackupRoot).RestoreFiles(filesAtS2, ws.RestoreRoot, fullRestore: false, overwrite: true, CancellationToken.None, (_, _, _) => { }, err => errors.Add(err));
+            Assert.Empty(errors);
+            string restoredPath = Path.Combine(ws.RestoreRoot, RestoreRelative(sole));
+            Assert.Equal(TempWorkspace.Sha256OfText("db-safety-bytes"), TempWorkspace.Sha256OfFile(restoredPath));
+        }
+
         private static string RestoreRelative(string sourcePath)
         {
             char drive = char.ToUpperInvariant(sourcePath[0]);

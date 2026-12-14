@@ -58,7 +58,7 @@
                             </Grid.ColumnDefinitions>
                             <Ellipse x:Name="StatusDot" Grid.Column="0" Width="8" Height="8" Fill="{StaticResource Success}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                             <TextBlock x:Name="TxtStatus" Grid.Column="1" Text="Ready" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Text="ReFS" Grid.Column="2" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            <TextBlock x:Name="TxtFsBadge" Text="VHDX" Grid.Column="2" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                         </Grid>
                     </Border>
 
@@ -150,7 +150,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock x:Name="PageTitleText" Text="Dashboard" FontSize="20" FontWeight="Bold"/>
-                    <TextBlock x:Name="PageSubtitleText" Text="Automated incremental ReFS backups for Home-PC, Server Backup, and Google Drive" Foreground="{StaticResource MutedText}" FontSize="12" Margin="0,3,0,0"/>
+                    <TextBlock x:Name="PageSubtitleText" Text="Automated incremental backups for Home-PC, Server Backup, and Google Drive" Foreground="{StaticResource MutedText}" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="BtnStop" Content="Stop Active Job" Style="{StaticResource DangerButtonStyle}" Click="BtnStop_Click" IsEnabled="False" Margin="0,0,8,0"/>
@@ -179,7 +179,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="HOME-PC SNAPSHOT" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-                                        <TextBlock Text="Local ReFS Incremental" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                        <TextBlock Text="Local VHDX Incremental" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
                                     </StackPanel>
                                     <Border x:Name="BadgeHomeMount" Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
                                         <TextBlock x:Name="TxtHomeMountBadge" Text="Unmounted" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
@@ -311,7 +311,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="Backup Scopes (System Drives)" FontSize="14" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Drives included in your Home-PC incremental ReFS snapshots" FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="Drives included in your Home-PC incremental VHDX snapshots" FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Button x:Name="BtnConfigureExclusions" Grid.Column="1" Content="Configure Scopes &amp; Exclusions" Style="{StaticResource AccentButtonStyle}" Click="BtnConfigureExclusions_Click"/>
                             </Grid>
@@ -350,7 +350,7 @@
                     <!-- Storage Container Card -->
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="ReFS Storage Container (Home-PC)" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                            <TextBlock Text="VHDX Storage Container (Home-PC)" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
                             <TextBlock Text="Destination Folder Root Path" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
@@ -433,7 +433,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="Server SSH Connection &amp; Backup Policy" FontSize="14" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Pulls only new or modified files over SSH into a clean ReFS mirror container." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="Pulls only new or modified files over SSH into a clean VHDX mirror container." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Button x:Name="BtnTestXServer" Grid.Column="1" Content="Test SSH Connection" Style="{StaticResource AccentButtonStyle}" Click="BtnTestXServer_Click"/>
                             </Grid>
@@ -470,7 +470,7 @@
                     <!-- ReFS Container Card -->
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Server ReFS Storage Container" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                            <TextBlock Text="Server VHDX Storage Container" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
                             <TextBlock Text="Destination Folder Root Path (stores xServerBackup.vhdx)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
@@ -827,7 +827,7 @@
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="Daily Midnight Wake Task" FontSize="14" FontWeight="SemiBold"/>
-                            <TextBlock Text="Wakes the PC at 12:00 AM daily, keeps Windows awake for the full Home-PC + xServer run, and verifies all ReFS containers are dismounted before exiting." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,3,0,12" TextWrapping="Wrap"/>
+                            <TextBlock Text="Wakes the PC at 12:00 AM daily, keeps Windows awake for the full Home-PC + Server run, and verifies all VHDX containers are dismounted before exiting." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,3,0,12" TextWrapping="Wrap"/>
 
                             <Border Background="#121214" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
                                 <TextBlock x:Name="TxtSchedulerSummary" Text="Checking task status..." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentBright}" TextWrapping="Wrap"/>

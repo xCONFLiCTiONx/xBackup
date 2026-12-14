@@ -39,8 +39,14 @@ if ($Clean) {
 }
 
 Write-Host "[Step] Stopping any running xBackup instances..." -ForegroundColor Yellow
-Get-Process -Name "xBackup" -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 300
+$runningProcs = Get-Process -Name "xBackup" -ErrorAction SilentlyContinue
+if ($runningProcs) {
+    $runningProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    if (Get-Process -Name "xBackup" -ErrorAction SilentlyContinue) {
+        Write-Warning "An elevated xBackup instance is running and could not be stopped from this shell. Close it from the tray or run elevated if deployment files are locked."
+    }
+}
 
 Write-Host "[Step] Restoring NuGet packages..." -ForegroundColor Yellow
 dotnet restore "$ScriptDir\xBackup.csproj"
@@ -62,7 +68,7 @@ if ($Configuration -eq "Release") {
     $releaseBinDir = Get-ChildItem -Path "$ScriptDir\bin\Release" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
     if ($releaseBinDir -and (Test-Path (Join-Path $releaseBinDir "xBackup.exe"))) {
         Write-Host "[Step] Deploying Release binaries to $deployDir..." -ForegroundColor Yellow
-        Get-Process -Name "xBackup" -ErrorAction SilentlyContinue | Stop-Process -Force
+        Get-Process -Name "xBackup" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 300
         New-Item -ItemType Directory -Path $deployDir -Force | Out-Null
         Copy-Item -Path "$releaseBinDir\*" -Destination $deployDir -Recurse -Force

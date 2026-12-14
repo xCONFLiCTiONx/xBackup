@@ -66,6 +66,9 @@ namespace xBackup
         private bool _isVerifying = false;
         private bool _isVhdxMountedManual = false;
         private bool _isXServerVhdxMountedManual = false;
+        private string _homeDetectedFs = string.Empty;
+        private string _xServerDetectedFs = string.Empty;
+        private System.Windows.Threading.DispatcherTimer? _apiQuotaRefreshTimer;
         private bool _isClosingInProgress = false;
         private bool _isCleanupDone = false;
         private bool _isForceExit = false;
@@ -190,15 +193,15 @@ namespace xBackup
             {
                 case "Dashboard":
                     PageTitleText.Text = "Dashboard";
-                    PageSubtitleText.Text = "Automated incremental ReFS backups for Home-PC, Server Backup, and Google Drive";
+                    PageSubtitleText.Text = "Automated incremental backups for Home-PC, Server Backup, and Google Drive";
                     break;
                 case "HomePc":
                     PageTitleText.Text = "Home-PC Backup";
-                    PageSubtitleText.Text = "Local drive scopes, ReFS VHDX container, restore, and integrity checks";
+                    PageSubtitleText.Text = "Local drive scopes, VHDX container (ReFS/NTFS), restore, and integrity checks";
                     break;
                 case "XServer":
                     PageTitleText.Text = "Server Backup";
-                    PageSubtitleText.Text = "Daily SSH delta mirror onto a dedicated ReFS VHDX container";
+                    PageSubtitleText.Text = "Daily SSH delta mirror onto a dedicated VHDX container";
                     break;
                 case "GDrive":
                     PageTitleText.Text = "Google Drive Offsite Backup";
@@ -502,6 +505,18 @@ namespace xBackup
             if (_gdriveEngine != null)
             {
                 _ = Task.Run(() => _gdriveEngine.StartAsync());
+                _apiQuotaRefreshTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromSeconds(2)
+                };
+                _apiQuotaRefreshTimer.Tick += (_, _) =>
+                {
+                    if (Visibility == Visibility.Visible && _gdriveEngine != null)
+                    {
+                        UpdateApiQuotaUi(_gdriveEngine.ApiClient.QuotaTracker.GetSnapshot());
+                    }
+                };
+                _apiQuotaRefreshTimer.Start();
             }
         }
 
@@ -523,38 +538,69 @@ namespace xBackup
 
             string homeStatus = VhdxManager.CheckVhdxMountStatus(homeVhdx);
             string xServerStatus = VhdxManager.CheckVhdxMountStatus(xServerVhdx);
+            string? homeFs = (homeStatus != "NotMounted" && homeStatus != "Mounted") ? VhdxManager.GetVolumeFileSystem(homeStatus) : null;
+            string? xServerFs = (xServerStatus != "NotMounted" && xServerStatus != "Mounted") ? VhdxManager.GetVolumeFileSystem(xServerStatus) : null;
 
             Dispatcher.Invoke(() =>
             {
-                UpdateHomeMountUi(homeStatus);
-                UpdateXServerMountUi(xServerStatus);
+                UpdateHomeMountUi(homeStatus, homeFs);
+                UpdateXServerMountUi(xServerStatus, xServerFs);
             });
         }
 
-        private void UpdateHomeMountUi(string status)
+        private static string FormatMountBadgeLabel(string status, string? detectedFs)
+        {
+            if (status == "NotMounted") return "Unmounted";
+            if (status == "Mounted") return "Mounted";
+            bool hasFs = !string.IsNullOrWhiteSpace(detectedFs) && !string.Equals(detectedFs, "Unknown", StringComparison.OrdinalIgnoreCase);
+            return hasFs ? $"Mounted ({status} • {detectedFs})" : $"Mounted ({status})";
+        }
+
+        private void UpdateGlobalFsBadge()
+        {
+            if (TxtFsBadge == null) return;
+            if (!string.IsNullOrWhiteSpace(_homeDetectedFs) && !string.Equals(_homeDetectedFs, "Unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                TxtFsBadge.Text = _homeDetectedFs;
+            }
+            else if (!string.IsNullOrWhiteSpace(_xServerDetectedFs) && !string.Equals(_xServerDetectedFs, "Unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                TxtFsBadge.Text = _xServerDetectedFs;
+            }
+            else
+            {
+                TxtFsBadge.Text = "VHDX";
+            }
+        }
+
+        private void UpdateHomeMountUi(string status, string? detectedFs = null)
         {
             bool mounted = status != "NotMounted";
             _isVhdxMountedManual = mounted;
-            string label = !mounted ? "Unmounted" : (status == "Mounted" ? "Mounted" : $"Mounted ({status})");
+            _homeDetectedFs = mounted && !string.IsNullOrWhiteSpace(detectedFs) ? detectedFs : string.Empty;
+            string label = FormatMountBadgeLabel(status, detectedFs);
             TxtHomeMountBadge.Text = label;
             TxtHomeMountBadge.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
             DrawerHomeMountText.Text = $"Home-PC: {label}";
             DrawerHomeMountText.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
             BtnToggleMount.Content = mounted ? "Eject Drive" : "Mount Drive";
             BtnHomeMountAlt.Content = mounted ? "Eject Home-PC Drive" : "Mount Home-PC Drive";
+            UpdateGlobalFsBadge();
         }
 
-        private void UpdateXServerMountUi(string status)
+        private void UpdateXServerMountUi(string status, string? detectedFs = null)
         {
             bool mounted = status != "NotMounted";
             _isXServerVhdxMountedManual = mounted;
-            string label = !mounted ? "Unmounted" : (status == "Mounted" ? "Mounted" : $"Mounted ({status})");
+            _xServerDetectedFs = mounted && !string.IsNullOrWhiteSpace(detectedFs) ? detectedFs : string.Empty;
+            string label = FormatMountBadgeLabel(status, detectedFs);
             TxtXServerMountBadge.Text = label;
             TxtXServerMountBadge.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
             DrawerXServerMountText.Text = $"Server: {label}";
             DrawerXServerMountText.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
             BtnDashMountXServer.Content = mounted ? "Eject Drive" : "Mount Drive";
             BtnToggleXServerMount.Content = mounted ? "Eject Server Drive" : "Mount Server Drive";
+            UpdateGlobalFsBadge();
         }
 
         // =========================================================================
@@ -583,6 +629,7 @@ namespace xBackup
             _isClosingInProgress = true;
             AppLogger.Info("APP", $"MainWindow_Closing started (silent={_isSilentMode}, forceExit={_isForceExit}).");
 
+            try { _apiQuotaRefreshTimer?.Stop(); } catch { }
             try { _gdriveEngine?.StopEngine(); } catch { }
             if (_isProcessing || _isVerifying)
             {
@@ -997,16 +1044,16 @@ namespace xBackup
                     }
                     string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, _xServerSettings.MountDriveLetter));
                     string mountedFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(letter));
-                    UpdateXServerMountUi(letter);
+                    UpdateXServerMountUi(letter, mountedFs);
                     AppendLog($"Server Backup {mountedFs} container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
                 else
                 {
-                    AppendLog("Dismounting Server Backup ReFS container...", AccentBrightBrush);
+                    AppendLog("Dismounting Server Backup VHDX container...", AccentBrightBrush);
                     bool ok = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, "Server Backup", null));
                     UpdateXServerMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath));
-                    AppendLog(ok ? "Server Backup ReFS container verified unmounted." : "Warning: Server Backup container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
+                    AppendLog(ok ? "Server Backup VHDX container verified unmounted." : "Warning: Server Backup container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
                 }
             }
             catch (Exception ex)
@@ -1088,16 +1135,16 @@ namespace xBackup
                     }
                     string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
                     string mountedFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(letter));
-                    UpdateHomeMountUi(letter);
+                    UpdateHomeMountUi(letter, mountedFs);
                     AppendLog($"Home-PC {mountedFs} container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
                 else
                 {
-                    AppendLog("Dismounting Home-PC ReFS container...", AccentBrightBrush);
+                    AppendLog("Dismounting Home-PC VHDX container...", AccentBrightBrush);
                     bool ok = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, "Home-PC", null));
                     UpdateHomeMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath));
-                    AppendLog(ok ? "Home-PC ReFS container verified unmounted." : "Warning: Home-PC container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
+                    AppendLog(ok ? "Home-PC VHDX container verified unmounted." : "Warning: Home-PC container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
                 }
             }
             catch (Exception ex)
@@ -1414,9 +1461,10 @@ namespace xBackup
             string mountedDrive;
             try
             {
-                AppendLog("Mounting Home-PC ReFS container for restore...", AccentBrightBrush);
+                AppendLog("Mounting Home-PC VHDX container for restore...", AccentBrightBrush);
                 mountedDrive = NormalizeDriveRoot(await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X"))));
-                UpdateHomeMountUi(mountedDrive);
+                string restoreFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(mountedDrive));
+                UpdateHomeMountUi(mountedDrive.TrimEnd('\\'), restoreFs);
                 await Task.Delay(2500);
             }
             catch (Exception ex)
@@ -1551,7 +1599,7 @@ namespace xBackup
                 mountedDrive = NormalizeDriveRoot(VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
                 mountedByUs = (preStatus == "NotMounted");
                 string actualFs = VhdxManager.GetVolumeFileSystem(mountedDrive);
-                Dispatcher.Invoke(() => UpdateHomeMountUi(mountedDrive));
+                Dispatcher.Invoke(() => UpdateHomeMountUi(mountedDrive.TrimEnd('\\'), actualFs));
                 AppendLog($"Home-PC {actualFs} VHDX attached at {mountedDrive} (mountedByUs={mountedByUs})", SuccessBrushColor);
 
                 Thread.Sleep(2000);
@@ -2284,6 +2332,31 @@ namespace xBackup
             _gdriveEngine?.RefreshWatchers();
         }
 
+        private void UpdateApiQuotaUi(DriveQuotaSnapshot aq)
+        {
+            if (TxtGDriveApiQuotaText == null || PrgGDriveApiQuota == null || TxtGDriveApiQuotaNote == null)
+                return;
+
+            double barPct = Math.Clamp(Math.Max(aq.UserUsagePercent, aq.ProjectUsagePercent), 0, 100);
+            PrgGDriveApiQuota.Value = barPct;
+            string unclassPart = aq.UnclassifiedRequestsInWindow > 0 ? $" • {aq.UnclassifiedRequestsInWindow} unclassified" : string.Empty;
+            string pausePart = aq.IsRateLimitPaused ? " • RATE-LIMIT PAUSED" : string.Empty;
+            TxtGDriveApiQuotaText.Text =
+                $"Estimated API Quota (xBackup-observed, 60s): {aq.ObservedUnitsInWindow:N0} / {aq.UserLimitPerMinute:N0} user units ({aq.UserUsagePercent:F1}%), " +
+                $"{aq.ProjectUsagePercent:F1}% project ({aq.ProjectLimitPerMinute:N0}) • {aq.WindowSecondsRemaining}s window{unclassPart}{pausePart}";
+            TxtGDriveApiQuotaText.Foreground = aq.AlertLevel == DriveQuotaAlertLevel.Critical || aq.IsRateLimitPaused
+                ? DangerBrushColor
+                : aq.AlertLevel == DriveQuotaAlertLevel.Warning
+                    ? AccentBrightBrush
+                    : DefaultTextBrush;
+
+            string rlInfo = aq.LastRateLimitUtc.HasValue
+                ? $" Last rate-limit: HTTP {aq.LastRateLimitStatusCode} ({aq.LastRateLimitReason}) at {aq.LastRateLimitUtc.Value.LocalDateTime:T}."
+                : string.Empty;
+            TxtGDriveApiQuotaNote.Text =
+                "Estimate covers xBackup requests only; other apps sharing the same Google Cloud project consume shared project quota. Drive storage / Google AI Pro plans do not increase API quota." + rlInfo;
+        }
+
         private void OnGDriveStatusChanged(GDriveEngineSnapshot snap)
         {
             if (Dispatcher.HasShutdownStarted) return;
@@ -2324,25 +2397,7 @@ namespace xBackup
 
                 if (snap.ApiQuota != null)
                 {
-                    var aq = snap.ApiQuota;
-                    double barPct = Math.Clamp(Math.Max(aq.UserUsagePercent, aq.ProjectUsagePercent), 0, 100);
-                    PrgGDriveApiQuota.Value = barPct;
-                    string unclassPart = aq.UnclassifiedRequestsInWindow > 0 ? $" • {aq.UnclassifiedRequestsInWindow} unclassified" : string.Empty;
-                    string pausePart = aq.IsRateLimitPaused ? " • RATE-LIMIT PAUSED" : string.Empty;
-                    TxtGDriveApiQuotaText.Text =
-                        $"Estimated API Quota (xBackup-observed, 60s): {aq.ObservedUnitsInWindow:N0} / {aq.UserLimitPerMinute:N0} user units ({aq.UserUsagePercent:F1}%), " +
-                        $"{aq.ProjectUsagePercent:F1}% project ({aq.ProjectLimitPerMinute:N0}) • {aq.WindowSecondsRemaining}s window{unclassPart}{pausePart}";
-                    TxtGDriveApiQuotaText.Foreground = aq.AlertLevel == DriveQuotaAlertLevel.Critical || aq.IsRateLimitPaused
-                        ? DangerBrushColor
-                        : aq.AlertLevel == DriveQuotaAlertLevel.Warning
-                            ? AccentBrightBrush
-                            : DefaultTextBrush;
-
-                    string rlInfo = aq.LastRateLimitUtc.HasValue
-                        ? $" Last rate-limit: HTTP {aq.LastRateLimitStatusCode} ({aq.LastRateLimitReason}) at {aq.LastRateLimitUtc.Value.LocalDateTime:T}."
-                        : string.Empty;
-                    TxtGDriveApiQuotaNote.Text =
-                        "Estimate covers xBackup requests only; other apps sharing the same Google Cloud project consume shared project quota. Drive storage / Google AI Pro plans do not increase API quota." + rlInfo;
+                    UpdateApiQuotaUi(snap.ApiQuota);
                 }
 
                 string lastWhen = snap.LastSyncUtc.HasValue ? snap.LastSyncUtc.Value.ToLocalTime().ToString("g") : "Never";

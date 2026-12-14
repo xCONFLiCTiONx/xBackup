@@ -38,7 +38,7 @@ $installerBase = "xBackup-Setup"
 $exeName       = "xBackup.exe"
 $version       = "1.1.0"
 $appId         = "E5F2C6A8-7D15-4B6E-8098-5D18C1F0E006"
-$description   = "Local ReFS, Server Backup, and Google Drive Offsite Backup Utility"
+$description   = "Local VHDX (ReFS/NTFS), Server Backup, and Google Drive Offsite Backup Utility"
 $startupArgs   = "--tray"
 $defStartup    = $true
 $sourceDir     = Join-Path $env:LOCALAPPDATA "xPrograms\$folderName"
@@ -195,6 +195,23 @@ $issLines = @(
 $issFile = Join-Path $tempBuildDir "$folderName.iss"
 Set-Content -Path $issFile -Value ($issLines -join "`r`n") -Encoding UTF8
 
+# Sign deployed xBackup.exe BEFORE compiling the installer so the packaged app binary is also signed
+$signCert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
+    Where-Object { $_.Subject -match 'CN=xCONFLiCTiONx' } |
+    Sort-Object NotAfter -Descending | Select-Object -First 1
+$signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+if ($signCert -and $signTool) {
+    $appExeToSign = Join-Path $sourceDir $exeName
+    if (Test-Path $appExeToSign) {
+        Write-Host "==> Signing $appExeToSign before packaging..." -ForegroundColor Cyan
+        & $signTool.FullName sign /sha1 $signCert.Thumbprint /fd SHA256 /d "$appName" /du "https://xconflictionx.cc" /tr "http://timestamp.digicert.com" /td SHA256 $appExeToSign | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            & $signTool.FullName sign /sha1 $signCert.Thumbprint /fd SHA256 /d "$appName" /du "https://xconflictionx.cc" $appExeToSign | Out-Null
+        }
+    }
+}
+
 Write-Host "==> Compiling $installerBase.exe..." -ForegroundColor Cyan
 $compiled = $false
 $stagedExe = Join-Path $stageOutDir "$installerBase.exe"
@@ -214,20 +231,8 @@ if (-not $compiled) {
 
 $finalExe = Join-Path $OutputDir "$installerBase.exe"
 Copy-Item -Path $stagedExe -Destination $finalExe -Force
-# Sign binary/installer with xCONFLiCTiONx code-signing certificate if available
-$signCert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
-    Where-Object { $_.Subject -match 'CN=xCONFLiCTiONx' } |
-    Sort-Object NotAfter -Descending | Select-Object -First 1
-$signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+# Sign installer with xCONFLiCTiONx code-signing certificate if available
 if ($signCert -and $signTool) {
-    $appExeToSign = Join-Path $sourceDir $exeName
-    if (Test-Path $appExeToSign) {
-        & $signTool.FullName sign /sha1 $signCert.Thumbprint /fd SHA256 /d "$appName" /du "https://xconflictionx.cc" /tr "http://timestamp.digicert.com" /td SHA256 $appExeToSign | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            & $signTool.FullName sign /sha1 $signCert.Thumbprint /fd SHA256 /d "$appName" /du "https://xconflictionx.cc" $appExeToSign | Out-Null
-        }
-    }
     Write-Host "==> Signing $finalExe with xCONFLiCTiONx ($($signCert.Thumbprint))..." -ForegroundColor Cyan
     & $signTool.FullName sign /sha1 $signCert.Thumbprint /fd SHA256 /d "$appName Setup" /du "https://xconflictionx.cc" /tr "http://timestamp.digicert.com" /td SHA256 $finalExe | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -243,10 +248,7 @@ if ($Install) {
     Write-Host "==> Running silent install for $appName..." -ForegroundColor Yellow
     $procName = [System.IO.Path]::GetFileNameWithoutExtension($exeName)
     $wasRunning = Get-Process -Name $procName -ErrorAction SilentlyContinue
-    if ($folderName -eq "DriveSentinel") {
-        & schtasks.exe /end /tn "DriveSentinel" 2>&1 | Out-Null
-        Start-Sleep -Milliseconds 500
-    } elseif ($wasRunning) {
+    if ($wasRunning) {
         $wasRunning | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 400
     }
@@ -254,9 +256,7 @@ if ($Install) {
     if ($p.ExitCode -ne 0) {
         throw "Silent install failed with exit code $($p.ExitCode)"
     }
-    if ($folderName -eq "DriveSentinel" -and $wasRunning) {
-        & schtasks.exe /run /tn "DriveSentinel" 2>&1 | Out-Null
-    } elseif ($defStartup) {
+    if ($defStartup) {
         & schtasks.exe /run /tn "xBackupTrayAutostart" 2>&1 | Out-Null
     } elseif ($wasRunning) {
         $installedExe = Join-Path $installDir $exeName

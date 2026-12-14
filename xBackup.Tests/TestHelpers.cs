@@ -81,6 +81,7 @@ namespace xBackup.Tests
         public Action<string, bool>? OnDeleteDirectory { get; set; }
         public Action<string>? OnDeleteFile { get; set; }
         public Func<string, (long Length, DateTime LastWriteUtc)>? OnGetFileMetadata { get; set; }
+        public Func<string, long>? OnGetAvailableFreeSpace { get; set; }
 
         public bool FileExists(string path) => _inner.FileExists(path);
         public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
@@ -107,6 +108,6 @@ namespace xBackup.Tests
         public IEnumerable<string> EnumerateFiles(string path) => _inner.EnumerateFiles(path);
         public IEnumerable<string> EnumerateDirectories(string path) => _inner.EnumerateDirectories(path);
         public FileAttributes GetAttributes(string path) => _inner.GetAttributes(path);
-        public long GetAvailableFreeSpace(string rootPath) => _inner.GetAvailableFreeSpace(rootPath);
+        public long GetAvailableFreeSpace(string rootPath) => OnGetAvailableFreeSpace != null ? OnGetAvailableFreeSpace(rootPath) : _inner.GetAvailableFreeSpace(rootPath);
     }
 }
