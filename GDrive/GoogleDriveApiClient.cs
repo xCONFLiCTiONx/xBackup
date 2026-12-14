@@ -9,6 +9,7 @@ using Google;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Drive.v3;
 using Google.Apis.Drive.v3.Data;
+using Google.Apis.Http;
 using Google.Apis.Services;
 using Google.Apis.Upload;
 using Google.Apis.Util.Store;
@@ -32,12 +33,40 @@ namespace xBackup.GDrive
         private static readonly string[] Scopes = [DriveService.Scope.Drive];
         private const string ApplicationName = "xBackup Offsite Engine";
 
+        private readonly DriveQuotaTracker _quotaTracker;
+        private readonly Action<string>? _onRateLimitWarning;
         private DriveService? _service;
         private string _myDriveRootId = string.Empty;
 
         public bool IsConnected => _service != null;
         public bool IsReadOnlyApiKey { get; private set; }
         public string MyDriveRootId => _myDriveRootId;
+        public DriveQuotaTracker QuotaTracker => _quotaTracker;
+
+        public GoogleDriveApiClient(DriveQuotaTracker? quotaTracker = null, Action<string>? onRateLimitWarning = null)
+        {
+            _quotaTracker = quotaTracker ?? new DriveQuotaTracker(new GDriveSettings());
+            _onRateLimitWarning = onRateLimitWarning;
+        }
+
+        private DriveService CreateDriveService(IConfigurableHttpClientInitializer? httpClientInitializer, string? apiKey = null)
+        {
+            var initializer = new BaseClientService.Initializer
+            {
+                ApplicationName = ApplicationName,
+                HttpClientFactory = new DriveQuotaHttpClientFactory(_quotaTracker, _onRateLimitWarning),
+                DefaultExponentialBackOffPolicy = ExponentialBackOffPolicy.None
+            };
+            if (httpClientInitializer != null)
+            {
+                initializer.HttpClientInitializer = httpClientInitializer;
+            }
+            if (!string.IsNullOrEmpty(apiKey))
+            {
+                initializer.ApiKey = apiKey;
+            }
+            return new DriveService(initializer);
+        }
 
         public async Task<(bool Success, string Message)> ConnectAsync(GDriveSettings settings, CancellationToken ct = default)
         {
@@ -59,11 +88,7 @@ namespace xBackup.GDrive
                         ct,
                         new FileDataStore(GDriveSettings.TokenStoreDir, fullPath: true)).ConfigureAwait(false);
 
-                    _service = new DriveService(new BaseClientService.Initializer
-                    {
-                        HttpClientInitializer = cred,
-                        ApplicationName = ApplicationName
-                    });
+                    _service = CreateDriveService(cred);
                     await ResolveRootIdAsync(ct).ConfigureAwait(false);
                     return (true, "Authenticated via Credentials JSON.");
                 }
@@ -83,22 +108,14 @@ namespace xBackup.GDrive
                         ct,
                         new FileDataStore(GDriveSettings.TokenStoreDir, fullPath: true)).ConfigureAwait(false);
 
-                    _service = new DriveService(new BaseClientService.Initializer
-                    {
-                        HttpClientInitializer = cred,
-                        ApplicationName = ApplicationName
-                    });
+                    _service = CreateDriveService(cred);
                     await ResolveRootIdAsync(ct).ConfigureAwait(false);
                     return (true, "Authenticated via OAuth Client Credentials.");
                 }
 
                 if (!string.IsNullOrWhiteSpace(settings.ApiKey))
                 {
-                    _service = new DriveService(new BaseClientService.Initializer
-                    {
-                        ApiKey = settings.ApiKey.Trim(),
-                        ApplicationName = ApplicationName
-                    });
+                    _service = CreateDriveService(null, settings.ApiKey.Trim());
                     IsReadOnlyApiKey = true;
                     return (true, "Initialized with API Key (read-only public access; OAuth recommended for private backup).");
                 }

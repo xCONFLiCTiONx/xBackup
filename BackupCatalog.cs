@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using xBackup.Models;
 
@@ -10,7 +12,7 @@ namespace xBackup
     {
         private readonly SqliteConnection _connection;
 
-        public BackupCatalog(string dbPath)
+        public BackupCatalog(string dbPath, int openRetries = 30, int retryDelayMs = 1000)
         {
             var connectionString = new SqliteConnectionStringBuilder
             {
@@ -25,7 +27,7 @@ namespace xBackup
 
             // Robust connection opening with retries for VHDX/Removable drive edge cases
             // VHDX on ReFS can take 15-20 seconds to fully stabilize I/O after mount
-            int retries = 30;
+            int retries = Math.Max(1, openRetries);
             while (retries > 0)
             {
                 try
@@ -50,7 +52,7 @@ namespace xBackup
                     retries--;
                     if (retries == 0) throw;
                     try { if (_connection.State == System.Data.ConnectionState.Open) _connection.Close(); } catch { }
-                    System.Threading.Thread.Sleep(1000);
+                    if (retryDelayMs > 0) System.Threading.Thread.Sleep(retryDelayMs);
                 }
             }
         }
@@ -111,8 +113,9 @@ namespace xBackup
             }
         }
 
-        public Snapshot CreateSnapshot(DateTime date)
+        public Snapshot CreateSnapshot(DateTime date, DateTime? startedUtc = null)
         {
+            DateTime effectiveStartedUtc = (startedUtc ?? DateTime.UtcNow).ToUniversalTime();
             using (var command = _connection.CreateCommand())
             {
                 command.CommandText = @"
@@ -120,8 +123,8 @@ namespace xBackup
                     VALUES (@date, @started, @status);
                     SELECT last_insert_rowid();";
 
-                command.Parameters.AddWithValue("@date", date.ToString("yyyy-MM-dd HH:mm:ss"));
-                command.Parameters.AddWithValue("@started", DateTime.UtcNow.ToString("O"));
+                command.Parameters.AddWithValue("@date", date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                command.Parameters.AddWithValue("@started", effectiveStartedUtc.ToString("O", CultureInfo.InvariantCulture));
                 command.Parameters.AddWithValue("@status", SnapshotStatus.Running.ToString());
 
                 int id = Convert.ToInt32(command.ExecuteScalar());
@@ -129,13 +132,13 @@ namespace xBackup
                 {
                     Id = id,
                     SnapshotDate = date,
-                    StartedUtc = DateTime.UtcNow,
+                    StartedUtc = effectiveStartedUtc,
                     Status = SnapshotStatus.Running
                 };
             }
         }
 
-        public void UpdateSnapshotStatus(int id, SnapshotStatus status)
+        public void UpdateSnapshotStatus(int id, SnapshotStatus status, DateTime? completedUtc = null)
         {
             using (var command = _connection.CreateCommand())
             {
@@ -144,8 +147,12 @@ namespace xBackup
                     SET Status = @status, CompletedUtc = @completed
                     WHERE Id = @id";
 
+                object completedValue = status == SnapshotStatus.Complete
+                    ? (completedUtc ?? DateTime.UtcNow).ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+                    : DBNull.Value;
+
                 command.Parameters.AddWithValue("@status", status.ToString());
-                command.Parameters.AddWithValue("@completed", status == SnapshotStatus.Complete ? DateTime.UtcNow.ToString("O") : DBNull.Value);
+                command.Parameters.AddWithValue("@completed", completedValue);
                 command.Parameters.AddWithValue("@id", id);
                 command.ExecuteNonQuery();
             }
@@ -153,12 +160,19 @@ namespace xBackup
 
         public void DeleteSnapshot(int id)
         {
-            using (var command = _connection.CreateCommand())
+            RunWithRetry(() =>
             {
-                command.CommandText = "DELETE FROM FileVersions WHERE SnapshotId = @id; DELETE FROM Snapshots WHERE Id = @id;";
-                command.Parameters.AddWithValue("@id", id);
-                command.ExecuteNonQuery();
-            }
+                using var tx = _connection.BeginTransaction();
+                using (var command = _connection.CreateCommand())
+                {
+                    command.Transaction = tx;
+                    command.CommandText = "DELETE FROM FileVersions WHERE SnapshotId = @id; DELETE FROM Snapshots WHERE Id = @id;";
+                    command.Parameters.AddWithValue("@id", id);
+                    command.ExecuteNonQuery();
+                }
+                tx.Commit();
+                return true;
+            });
         }
 
         public BackupFile GetOrCreateFile(string sourcePath)
@@ -307,19 +321,30 @@ namespace xBackup
                 {
                     while (reader.Read())
                     {
-                        list.Add(new Snapshot
-                        {
-                            Id = reader.GetInt32(0),
-                            SnapshotDate = DateTime.Parse(reader.GetString(1)),
-                            StartedUtc = DateTime.Parse(reader.GetString(2)),
-                            CompletedUtc = reader.IsDBNull(3) ? null : DateTime.Parse(reader.GetString(3)),
-                            Status = SnapshotStatus.Complete
-                        });
+                        list.Add(ReadSnapshotRow(reader));
                     }
                 }
             }
             return list;
         }
+
+        private static DateTime ParseUtc(string raw)
+        {
+            if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime dt))
+            {
+                return dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime();
+            }
+            return DateTime.Parse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        }
+
+        private static Snapshot ReadSnapshotRow(SqliteDataReader reader) => new Snapshot
+        {
+            Id = reader.GetInt32(0),
+            SnapshotDate = DateTime.Parse(reader.GetString(1), CultureInfo.InvariantCulture),
+            StartedUtc = ParseUtc(reader.GetString(2)),
+            CompletedUtc = reader.IsDBNull(3) ? null : ParseUtc(reader.GetString(3)),
+            Status = Enum.Parse<SnapshotStatus>(reader.GetString(4))
+        };
 
         public List<BackupFile> GetAllFiles()
         {
@@ -512,14 +537,14 @@ namespace xBackup
 
         public Snapshot? GetSnapshotByFolderName(string folderName)
         {
-            // folderName is Snapshot_yyyy-MM-dd_HHmmss
-            if (folderName.Length < 19 || !folderName.StartsWith("Snapshot_")) return null;
+            // folderName is Snapshot_yyyy-MM-dd_HHmmss (or legacy Snapshot_yyyy-MM-dd)
+            if (folderName.Length < 19 || !folderName.StartsWith("Snapshot_", StringComparison.OrdinalIgnoreCase)) return null;
 
             string datePart = folderName.Substring(9);
-            if (!DateTime.TryParseExact(datePart, "yyyy-MM-dd_HHmmss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out DateTime date))
+            bool hasExactTime = DateTime.TryParseExact(datePart, "yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime date);
+            if (!hasExactTime)
             {
-                // Try the old format Snapshot_yyyy-MM-dd just in case
-                if (!DateTime.TryParseExact(datePart, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out date))
+                if (!DateTime.TryParseExact(datePart, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
                 {
                     return null;
                 }
@@ -527,21 +552,22 @@ namespace xBackup
 
             using (var command = _connection.CreateCommand())
             {
-                command.CommandText = "SELECT Id, SnapshotDate, StartedUtc, CompletedUtc, Status FROM Snapshots WHERE SnapshotDate LIKE @datePat AND Status = 'Complete' LIMIT 1";
-                command.Parameters.AddWithValue("@datePat", date.ToString("yyyy-MM-dd") + "%");
+                if (hasExactTime)
+                {
+                    command.CommandText = "SELECT Id, SnapshotDate, StartedUtc, CompletedUtc, Status FROM Snapshots WHERE SnapshotDate = @exactDate AND Status = 'Complete' LIMIT 1";
+                    command.Parameters.AddWithValue("@exactDate", date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    command.CommandText = "SELECT Id, SnapshotDate, StartedUtc, CompletedUtc, Status FROM Snapshots WHERE SnapshotDate LIKE @datePat AND Status = 'Complete' LIMIT 1";
+                    command.Parameters.AddWithValue("@datePat", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "%");
+                }
 
                 using (var reader = command.ExecuteReader())
                 {
                     if (reader.Read())
                     {
-                        return new Snapshot
-                        {
-                            Id = reader.GetInt32(0),
-                            SnapshotDate = DateTime.Parse(reader.GetString(1)),
-                            StartedUtc = DateTime.Parse(reader.GetString(2)),
-                            CompletedUtc = reader.IsDBNull(3) ? null : DateTime.Parse(reader.GetString(3)),
-                            Status = SnapshotStatus.Complete
-                        };
+                        return ReadSnapshotRow(reader);
                     }
                 }
             }
@@ -669,6 +695,101 @@ namespace xBackup
             });
         }
 
+        public bool IsFolderReferencedByAnySnapshot(string folderName)
+        {
+            return RunWithRetry(() =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = @"
+                        SELECT COUNT(*)
+                        FROM FileVersions
+                        WHERE BackupPath LIKE @prefixWin OR BackupPath LIKE @prefixUnix";
+                    command.Parameters.AddWithValue("@prefixWin", folderName + "\\%");
+                    command.Parameters.AddWithValue("@prefixUnix", folderName + "/%");
+                    return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                }
+            });
+        }
+
+        public bool IsFolderReferencedByCompletedSnapshots(string folderName, int? excludedSnapshotId = null)
+        {
+            return RunWithRetry(() =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    string sql = @"
+                        SELECT COUNT(*)
+                        FROM FileVersions fv
+                        JOIN Snapshots s ON fv.SnapshotId = s.Id
+                        WHERE s.Status = 'Complete'
+                          AND (fv.BackupPath LIKE @prefixWin OR fv.BackupPath LIKE @prefixUnix)";
+                    if (excludedSnapshotId.HasValue)
+                    {
+                        sql += " AND fv.SnapshotId != @snapId";
+                    }
+
+                    command.CommandText = sql;
+                    command.Parameters.AddWithValue("@prefixWin", folderName + "\\%");
+                    command.Parameters.AddWithValue("@prefixUnix", folderName + "/%");
+                    if (excludedSnapshotId.HasValue)
+                    {
+                        command.Parameters.AddWithValue("@snapId", excludedSnapshotId.Value);
+                    }
+                    return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                }
+            });
+        }
+
+        public bool IsBackupPathReferenced(string backupPath, int? excludedVersionId = null)
+        {
+            if (string.IsNullOrWhiteSpace(backupPath)) return false;
+            return RunWithRetry(() =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    string sql = "SELECT COUNT(*) FROM FileVersions WHERE LOWER(BackupPath) = LOWER(@path)";
+                    if (excludedVersionId.HasValue)
+                    {
+                        sql += " AND Id != @id";
+                    }
+                    command.CommandText = sql;
+                    command.Parameters.AddWithValue("@path", backupPath);
+                    if (excludedVersionId.HasValue)
+                    {
+                        command.Parameters.AddWithValue("@id", excludedVersionId.Value);
+                    }
+                    return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                }
+            });
+        }
+
+        public List<string> GetAllReferencedBackupPaths()
+        {
+            return RunWithRetry(() =>
+            {
+                var list = new List<string>();
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = @"
+                        SELECT DISTINCT fv.BackupPath
+                        FROM FileVersions fv
+                        JOIN Snapshots s ON fv.SnapshotId = s.Id
+                        WHERE s.Status = 'Complete'
+                          AND fv.BackupPath IS NOT NULL
+                          AND fv.BackupPath != ''";
+                    using (var reader = command.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            list.Add(reader.GetString(0));
+                        }
+                    }
+                }
+                return list;
+            });
+        }
+
         public void UpdateVersionLocation(int versionId, int newSnapshotId, string newBackupPath)
         {
             RunWithRetry(() =>
@@ -746,14 +867,7 @@ namespace xBackup
                     {
                         while (reader.Read())
                         {
-                            list.Add(new Snapshot
-                            {
-                                Id = reader.GetInt32(0),
-                                SnapshotDate = DateTime.Parse(reader.GetString(1)),
-                                StartedUtc = DateTime.Parse(reader.GetString(2)),
-                                CompletedUtc = reader.IsDBNull(3) ? null : DateTime.Parse(reader.GetString(3)),
-                                Status = Enum.Parse<SnapshotStatus>(reader.GetString(4))
-                            });
+                            list.Add(ReadSnapshotRow(reader));
                         }
                     }
                 }

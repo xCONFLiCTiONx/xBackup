@@ -39,6 +39,7 @@ namespace xBackup.GDrive
         public bool IsIndeterminate { get; init; }
         public DateTime? LastSyncUtc { get; init; }
         public string LastSyncSummary { get; init; } = "Never run";
+        public DriveQuotaSnapshot? ApiQuota { get; init; }
     }
 
     /// <summary>
@@ -124,7 +125,17 @@ namespace xBackup.GDrive
         {
             _settings = settings;
             _store = new GDriveIndexStore();
-            _api = new GoogleDriveApiClient();
+            var quotaTracker = new DriveQuotaTracker(settings);
+            quotaTracker.OnThresholdAlert += (level, _, msg) =>
+            {
+                Log(level == DriveQuotaAlertLevel.Critical ? "ERROR" : "WARN", msg);
+                EmitSnapshot();
+            };
+            _api = new GoogleDriveApiClient(quotaTracker, msg =>
+            {
+                Log("WARN", msg);
+                EmitSnapshot();
+            });
             _isOffline = !NetworkInterface.GetIsNetworkAvailable();
             if (_isOffline) _offlineSinceUtc = DateTime.UtcNow;
             _onlineEvent = new ManualResetEventSlim(!_isOffline);
@@ -536,6 +547,12 @@ namespace xBackup.GDrive
             {
                 Log("WARN", "Google Drive sync cancelled.");
                 UpdateProgress("Sync cancelled", 0, indeterminate: false);
+            }
+            catch (DriveRateLimitExhaustedException rlEx)
+            {
+                _errors++;
+                Log("WARN", $"Google Drive sync paused/deferred due to API rate limit ({(int)rlEx.StatusCode} {rlEx.Reason}). Local and remote files remain untouched.");
+                UpdateProgress("Paused (Google Drive API rate limit reached — deferred)", 0, indeterminate: false);
             }
             catch (Exception ex)
             {
@@ -1112,6 +1129,13 @@ namespace xBackup.GDrive
                                 {
                                     throw;
                                 }
+                                catch (DriveRateLimitExhaustedException rlEx)
+                                {
+                                    int deferSec = Math.Max(65, (int)Math.Ceiling(rlEx.RetryAfter?.TotalSeconds ?? 65));
+                                    _pendingWatchEvents[k] = item with { DueUtc = DateTime.UtcNow.AddSeconds(deferSec) };
+                                    Log("WARN", $"Real-time sync deferred {deferSec}s due to Google Drive API rate limit ({(int)rlEx.StatusCode} {rlEx.Reason}).");
+                                    break;
+                                }
                                 catch (Exception ex) when (IsTransientNetworkException(ex))
                                 {
                                     _pendingWatchEvents[k] = item with { DueUtc = DateTime.UtcNow.AddSeconds(10) };
@@ -1129,6 +1153,10 @@ namespace xBackup.GDrive
                     catch (OperationCanceledException)
                     {
                         break;
+                    }
+                    catch (DriveRateLimitExhaustedException rlEx)
+                    {
+                        Log("WARN", $"Real-time sync queue deferred due to Google Drive API rate limit ({(int)rlEx.StatusCode} {rlEx.Reason}).");
                     }
                     catch (Exception ex)
                     {
@@ -1178,6 +1206,11 @@ namespace xBackup.GDrive
                     catch (OperationCanceledException)
                     {
                         break;
+                    }
+                    catch (DriveRateLimitExhaustedException rlEx)
+                    {
+                        Log("WARN", $"Remote Drive change poll deferred due to API rate limit ({(int)rlEx.StatusCode} {rlEx.Reason}).");
+                        lastPollUtc = DateTime.UtcNow;
                     }
                     catch (Exception ex)
                     {
@@ -1403,7 +1436,8 @@ namespace xBackup.GDrive
                 ProgressPercent = _progressPct,
                 IsIndeterminate = _isIndeterminate,
                 LastSyncUtc = _settings.LastSyncUtc,
-                LastSyncSummary = _settings.LastSyncSummary
+                LastSyncSummary = _settings.LastSyncSummary,
+                ApiQuota = _api.QuotaTracker.GetSnapshot()
             };
         }
 

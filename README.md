@@ -7,10 +7,11 @@ xBackup is built to solve a practical problem: keeping recoverable copies of imp
 ## What it does
 
 ### Local Windows backups
-- Creates expandable VHDX backup containers and formats them with ReFS.
+- Creates expandable VHDX backup containers and formats them with ReFS (with automatic NTFS fallback, detected and reported accurately).
 - Stores versioned snapshots and file metadata in an SQLite catalog.
-- Supports point-in-time restore of individual files and directories.
-- Uses incremental scanning and content hashes to avoid needlessly copying unchanged files.
+- Supports point-in-time restore of individual files and directories with SHA-256 integrity verification before overwriting target files.
+- Supports fast size + timestamp change detection as well as an optional strict source SHA-256 verification mode, plus mid-copy mutation detection and retries.
+- Consolidates expired snapshots via crash-safe staged promotion so retained recovery points keep every required version intact.
 - Includes configurable exclusions for caches, temporary files, build output, and other noisy directories.
 
 ### Linux / xServer backups
@@ -69,7 +70,10 @@ These are Google's published baseline values; check the selected Cloud project's
 
 If Google returns HTTP 403 (user rate limit exceeded) or HTTP 429 (rate limit exceeded), clients should use truncated exponential backoff. See Google's [Drive API quotas](https://developers.google.com/workspace/drive/api/guides/quotas) and [error handling guide](https://developers.google.com/workspace/drive/api/guides/handle-errors).
 
-**Important:** xBackup's existing Drive storage indicator reports Google Drive storage consumption, not API request quota consumption. It does not currently display Google's authoritative live API quota usage. Any in-app request meter must be labelled as an estimate of xBackup-observed usage because the Drive API does not expose complete live quota consumption for a Cloud project.
+**Important:** xBackup separates Drive storage usage from API request quota:
+- The Drive storage indicator (`About.Get`) reports Google Drive storage consumption, not API request quota.
+- The in-app **Estimated API Quota (xBackup-Observed)** meter tracks a rolling 60-second estimate of requests made by xBackup itself (including retries) against configurable warning (default 80%) and critical (default 95%) thresholds. It cannot see calls made by other applications sharing the same Cloud project.
+- When Google returns HTTP 403 rate-limit errors (`userRateLimitExceeded`) or HTTP 429, xBackup automatically applies shared truncated exponential backoff with jitter (respecting `Retry-After`) and defers affected remote operations if retries are exhausted.
 
 Check the quota assigned to your OAuth project's Drive API in the [Google Cloud Console](https://console.cloud.google.com/apis/api/drive.googleapis.com/quotas).
 
@@ -92,17 +96,22 @@ Run from the repository root in PowerShell:
 # Build a standalone single-file Windows x64 publish
 .\.build.ps1 -Publish -SingleFile
 
+# Run the automated unit test suite
+dotnet test xBackup.slnx -c Release
+
 # Build the Windows installer (requires Inno Setup 6)
 .\.build-Installer.ps1
 ```
 
 ## Project layout
-- `GDrive/` — Google Drive API client, sync engine, local index, and offsite scanning.
+- `GDrive/` — Google Drive API client, HTTP quota/backoff handler, rolling quota tracker, sync engine, local index, and offsite scanning.
 - `Models/` — snapshot, file-version, and backup data models.
+- `LocalBackupEngine.cs` & `RetentionEngine.cs` — incremental snapshot engine and crash-safe merge-forward retention.
+- `RestoreEngine.cs` — SHA-256-verified point-in-time restore workflow.
 - `MainWindow.xaml*` — primary WPF application interface.
-- `Restore*` — point-in-time restore workflow.
 - `XServerBackupEngine.cs` — incremental SSH-based Linux server backup.
 - `BackupCatalog.cs` — local snapshot and version catalog.
+- `xBackup.Tests/` — automated xUnit tests for backup, retention, restore, and Drive quota/rate-limit handling.
 
 ## License
 Licensed under the [GNU General Public License v3.0](LICENSE).

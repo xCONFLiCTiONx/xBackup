@@ -361,7 +361,7 @@
                                 <Button x:Name="BtnBrowseDest" Grid.Column="1" Content="..." Width="38" Margin="8,0,0,0" Click="BtnBrowseDest_Click"/>
                             </Grid>
 
-                            <Grid>
+                            <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="24"/>
@@ -395,6 +395,13 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
+
+                            <TextBlock Text="Incremental Change Detection Mode" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="CboChangeDetectionMode" SelectionChanged="CboChangeDetectionMode_SelectionChanged">
+                                <ComboBoxItem Tag="FastMetadata" Content="Fast (Size + Timestamp — Recommended for daily runs)" IsSelected="True"/>
+                                <ComboBoxItem Tag="VerifySourceHash" Content="Strict (Verify Source SHA-256 — Detects same-size/timestamp edits; slower)"/>
+                            </ComboBox>
+                            <TextBlock x:Name="TxtChangeDetectionHint" Text="Fast mode checks file size and modified timestamp; Strict mode hashes source files when metadata matches." FontSize="11" Foreground="{StaticResource SubtleText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
 
@@ -550,6 +557,15 @@
                             </Grid>
 
                             <ProgressBar x:Name="PrgGDriveQuota" Height="5" Value="0" Maximum="100" Margin="0,0,0,10"/>
+
+                            <Border Background="#121214" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock x:Name="TxtGDriveApiQuotaText" Text="Estimated API Quota (xBackup-observed, 60s): 0 / 325,000 user units (0.0%)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AppText}" TextWrapping="Wrap"/>
+                                    <ProgressBar x:Name="PrgGDriveApiQuota" Height="4" Value="0" Maximum="100" Margin="0,6,0,6"/>
+                                    <TextBlock x:Name="TxtGDriveApiQuotaNote" Text="Estimate covers xBackup requests only; other apps sharing the same Google Cloud project consume shared project quota. Drive storage / Google AI Pro plans do not increase API quota." FontSize="10.5" Foreground="{StaticResource SubtleText}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
                             <TextBlock x:Name="TxtGDriveLastSummary" Text="Last sync: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
                             <WrapPanel>
@@ -653,6 +669,23 @@
                                 <StackPanel Grid.Column="4">
                                     <TextBlock Text="Remote Poll (min, 0=Off)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                                     <TextBox x:Name="TxtGDrivePollMin" Text="0" HorizontalContentAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="180"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="API Quota Warn Threshold (%)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveQuotaWarnPct" Text="80" HorizontalContentAlignment="Center" MaxLength="3"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="API Quota Critical Threshold (%)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDriveQuotaCritPct" Text="95" HorizontalContentAlignment="Center" MaxLength="3"/>
                                 </StackPanel>
                             </Grid>
 

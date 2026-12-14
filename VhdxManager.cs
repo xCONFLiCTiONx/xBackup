@@ -152,8 +152,32 @@ Write-Output 'NotMounted';";
             }
         }
 
-        public static void EnsureVhdxExists(string vhdxPath, int sizeGb, string driveLetterStr, string volumeLabel = "BackupReFS")
+        public static string GetVolumeFileSystem(string mountedDriveRoot)
         {
+            if (string.IsNullOrWhiteSpace(mountedDriveRoot)) return "Unknown";
+            try
+            {
+                string root = mountedDriveRoot.Trim();
+                if (!root.EndsWith("\\", StringComparison.Ordinal))
+                {
+                    root = root.TrimEnd('/') + "\\";
+                }
+                var di = new DriveInfo(root);
+                return string.IsNullOrWhiteSpace(di.DriveFormat) ? "Unknown" : di.DriveFormat;
+            }
+            catch
+            {
+                return "Unknown";
+            }
+        }
+
+        public static string EnsureVhdxExists(string vhdxPath, int sizeGb, string driveLetterStr, string volumeLabel = "BackupReFS")
+        {
+            if (File.Exists(vhdxPath))
+            {
+                throw new InvalidOperationException($"Refusing to format or overwrite existing VHDX container: '{vhdxPath}'.");
+            }
+
             string? dir = Path.GetDirectoryName(vhdxPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             {
@@ -173,6 +197,8 @@ create partition primary
 assign letter={driveLetterStr}
 exit";
 
+            string formattedFs = "Unknown";
+            bool bodySucceeded = false;
             try
             {
                 RunDiskpartScript(diskpartSetup);
@@ -180,6 +206,7 @@ exit";
                 {
                     RunPowerShell($"Format-Volume -DriveLetter {driveLetterStr} -FileSystem ReFS -DevDrive -NewFileSystemLabel '{volumeLabel}' -Confirm:$false");
                     try { RunSystemCommand("fsutil.exe", $"devdrv trust /vol:{driveLetterStr}:"); } catch { }
+                    formattedFs = "ReFS";
                     AppLogger.Info("VHDX", $"Formatted '{vhdxPath}' as ReFS Dev Drive ({volumeLabel}).");
                 }
                 catch
@@ -187,19 +214,28 @@ exit";
                     try
                     {
                         RunPowerShell($"Format-Volume -DriveLetter {driveLetterStr} -FileSystem ReFS -NewFileSystemLabel '{volumeLabel}' -Confirm:$false");
+                        formattedFs = "ReFS";
                         AppLogger.Info("VHDX", $"Formatted '{vhdxPath}' as standard ReFS ({volumeLabel}).");
                     }
                     catch
                     {
                         RunPowerShell($"Format-Volume -DriveLetter {driveLetterStr} -FileSystem NTFS -NewFileSystemLabel '{volumeLabel}' -Confirm:$false");
+                        formattedFs = "NTFS";
                         AppLogger.Warn("VHDX", $"ReFS unavailable; formatted '{vhdxPath}' as NTFS ({volumeLabel}).");
                     }
                 }
+                bodySucceeded = true;
             }
             finally
             {
-                DismountVhdxVerified(vhdxPath, volumeLabel, null);
+                bool dismounted = DismountVhdxVerified(vhdxPath, volumeLabel, null);
+                if (!dismounted && bodySucceeded)
+                {
+                    throw new IOException($"Created VHDX '{vhdxPath}' ({formattedFs}), but failed to verify dismount.");
+                }
             }
+
+            return formattedFs;
         }
 
         public static string MountVhdxAndGetLetter(string vhdxPath, string preferredDriveLetter)

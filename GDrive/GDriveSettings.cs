@@ -179,6 +179,14 @@ namespace xBackup.GDrive
         /// </summary>
         public int MaxFileSizeMb { get; set; } = 100;
 
+        /// <summary>
+        /// Google Drive API quota baselines and alert thresholds (used for estimated local accounting).
+        /// </summary>
+        public int QuotaUserLimitPerMinute { get; set; } = 325_000;
+        public int QuotaProjectLimitPerMinute { get; set; } = 1_000_000;
+        public int QuotaWarningThresholdPercent { get; set; } = 80;
+        public int QuotaCriticalThresholdPercent { get; set; } = 95;
+
         public string ExcludeFolderNames { get; set; } =
             ".git, .vs, .idea, node_modules, bin, obj, $RECYCLE.BIN, System Volume Information, Cache, Code Cache, GPUCache, Temp, __pycache__";
 

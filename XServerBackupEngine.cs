@@ -139,18 +139,19 @@ namespace xBackup
 
                 if (!File.Exists(vhdxPath))
                 {
-                    Log("INFO", $"Creating Server ReFS VHDX container ({settings.ContainerSizeGb} GB dynamic)...");
-                    ReportProgress("Container", "Creating ReFS VHDX container...", 5);
-                    VhdxManager.EnsureVhdxExists(vhdxPath, settings.ContainerSizeGb, settings.MountDriveLetter, "xServerReFS");
-                    Log("INFO", "Server ReFS VHDX container created successfully.");
+                    Log("INFO", $"Creating Server VHDX container ({settings.ContainerSizeGb} GB dynamic)...");
+                    ReportProgress("Container", "Creating VHDX container...", 5);
+                    string createdFs = VhdxManager.EnsureVhdxExists(vhdxPath, settings.ContainerSizeGb, settings.MountDriveLetter, "xServerReFS");
+                    Log("INFO", $"Server VHDX container created successfully ({createdFs}).");
                 }
 
                 // Mount VHDX
                 string preStatus = VhdxManager.CheckVhdxMountStatus(vhdxPath);
-                ReportProgress("Container", "Mounting Server ReFS container...", 8);
+                ReportProgress("Container", "Mounting Server container...", 8);
                 mountedDrive = VhdxManager.MountVhdxAndGetLetter(vhdxPath, settings.MountDriveLetter);
                 mountedByUs = (preStatus == "NotMounted");
-                Log("INFO", $"Server ReFS VHDX mounted at {mountedDrive} (mountedByUs={mountedByUs})");
+                string actualFs = VhdxManager.GetVolumeFileSystem(mountedDrive);
+                Log("INFO", $"Server {actualFs} VHDX mounted at {mountedDrive} (mountedByUs={mountedByUs})");
 
                 // Let ReFS stabilize
                 Thread.Sleep(1500);
@@ -355,11 +356,15 @@ namespace xBackup
             {
                 if (mountedByUs || forceDismountOnFinish)
                 {
-                    ReportProgress("Dismounting", "Verifying Server ReFS container dismount...", 99);
+                    ReportProgress("Dismounting", "Verifying Server container dismount...", 99);
                     result.VhdxVerifiedUnmounted = VhdxManager.DismountVhdxVerified(
                         vhdxPath,
                         "Server Backup",
-                        (msg, isWarn) => log?.Invoke(isWarn ? "WARN" : "INFO", msg));
+                        (msg, isWarn) => log?.Invoke(isWarn ? "ERROR" : "INFO", msg));
+                    if (!result.VhdxVerifiedUnmounted)
+                    {
+                        Log("ERROR", "Server VHDX container failed to dismount cleanly.");
+                    }
                 }
                 else
                 {

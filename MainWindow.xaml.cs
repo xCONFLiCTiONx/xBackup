@@ -54,6 +54,7 @@ namespace xBackup
 
         private string _destinationRoot = string.Empty;
         private IntegrityCheckCycle _integrityCheckCycle = IntegrityCheckCycle.Disabled;
+        private LocalChangeDetectionMode _changeDetectionMode = LocalChangeDetectionMode.FastMetadata;
         private XServerSettings _xServerSettings = new();
         private GDriveSettings _gdriveSettings = new();
         private GDriveSyncEngine? _gdriveEngine;
@@ -113,6 +114,7 @@ namespace xBackup
             public string MountDriveLetter { get; set; } = "X";
             public bool EnableWeeklyIntegrityInSilent { get; set; } = false;
             public string? IntegrityCheckCycle { get; set; }
+            public string? ChangeDetectionMode { get; set; }
         }
 
         public ICommand ShowWindowCommand { get; }
@@ -296,6 +298,14 @@ namespace xBackup
                         SelectIntegrityCycleComboBox(_integrityCheckCycle);
                         UpdateIntegrityCycleHint(_integrityCheckCycle);
 
+                        if (!string.IsNullOrWhiteSpace(data.ChangeDetectionMode) &&
+                            Enum.TryParse<LocalChangeDetectionMode>(data.ChangeDetectionMode, ignoreCase: true, out var parsedMode))
+                        {
+                            _changeDetectionMode = parsedMode;
+                        }
+                        SelectChangeDetectionComboBox(_changeDetectionMode);
+                        UpdateChangeDetectionHint(_changeDetectionMode);
+
                         SelectComboBoxLetter(CboDriveLetter, data.MountDriveLetter);
 
                         if (data.Left >= 0 && data.Top >= 0 &&
@@ -357,7 +367,8 @@ namespace xBackup
                     ContainerSizeGb = GetConfiguredContainerSizeGb(),
                     MountDriveLetter = GetSelectedDriveLetter(CboDriveLetter, "X"),
                     EnableWeeklyIntegrityInSilent = _integrityCheckCycle == IntegrityCheckCycle.Weekly,
-                    IntegrityCheckCycle = _integrityCheckCycle.ToString()
+                    IntegrityCheckCycle = _integrityCheckCycle.ToString(),
+                    ChangeDetectionMode = _changeDetectionMode.ToString()
                 };
                 File.WriteAllText(GetConfigFilePath(), JsonSerializer.Serialize(data));
             }
@@ -980,12 +991,14 @@ namespace xBackup
                 {
                     if (!File.Exists(vhdxPath))
                     {
-                        AppendLog($"Creating Server Backup ReFS container ({_xServerSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
-                        await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, _xServerSettings.ContainerSizeGb, _xServerSettings.MountDriveLetter, "xServerReFS"));
+                        AppendLog($"Creating Server Backup VHDX container ({_xServerSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
+                        string createdFs = await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, _xServerSettings.ContainerSizeGb, _xServerSettings.MountDriveLetter, "xServerReFS"));
+                        AppendLog($"Server Backup container created ({createdFs}).", SuccessBrushColor);
                     }
                     string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, _xServerSettings.MountDriveLetter));
+                    string mountedFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(letter));
                     UpdateXServerMountUi(letter);
-                    AppendLog($"Server Backup ReFS container mounted at {letter}", SuccessBrushColor);
+                    AppendLog($"Server Backup {mountedFs} container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
                 else
@@ -1069,12 +1082,14 @@ namespace xBackup
                     {
                         int gb = GetConfiguredContainerSizeGb();
                         string letterPref = GetSelectedDriveLetter(CboDriveLetter, "X");
-                        AppendLog($"Creating Home-PC ReFS container ({gb} GB dynamic)...", AccentBrightBrush);
-                        await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, gb, letterPref, "BackupReFS"));
+                        AppendLog($"Creating Home-PC VHDX container ({gb} GB dynamic)...", AccentBrightBrush);
+                        string createdFs = await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, gb, letterPref, "BackupReFS"));
+                        AppendLog($"Home-PC container created ({createdFs}).", SuccessBrushColor);
                     }
                     string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
+                    string mountedFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(letter));
                     UpdateHomeMountUi(letter);
-                    AppendLog($"Home-PC ReFS container mounted at {letter}", SuccessBrushColor);
+                    AppendLog($"Home-PC {mountedFs} container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
                 else
@@ -1135,9 +1150,13 @@ namespace xBackup
             TxtProgressDetails.Foreground = AccentBrightBrush;
             try
             {
+                bool dismounted = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, label, null));
+                if (!dismounted)
+                {
+                    throw new IOException($"Failed to verify {label} VHDX dismount before expansion.");
+                }
                 await Task.Run(() =>
                 {
-                    VhdxManager.DismountVhdxVerified(vhdxPath, label, null);
                     Dispatcher.Invoke(() => TxtProgressDetails.Text = $"Resizing {label} VHDX partition to {newSizeGb} GB...");
                     VhdxManager.ExpandVhdx(vhdxPath, newSizeGb);
                 });
@@ -1294,6 +1313,41 @@ namespace xBackup
             {
                 _integrityCheckCycle = selectedCycle;
                 UpdateIntegrityCycleHint(_integrityCheckCycle);
+                SaveWindowPlacementSettings();
+            }
+        }
+
+        private void SelectChangeDetectionComboBox(LocalChangeDetectionMode mode)
+        {
+            if (CboChangeDetectionMode == null) return;
+            string targetTag = mode.ToString();
+            foreach (ComboBoxItem item in CboChangeDetectionMode.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), targetTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    item.IsSelected = true;
+                    break;
+                }
+            }
+        }
+
+        private void UpdateChangeDetectionHint(LocalChangeDetectionMode mode)
+        {
+            if (TxtChangeDetectionHint == null) return;
+            TxtChangeDetectionHint.Text = mode == LocalChangeDetectionMode.VerifySourceHash
+                ? "Strict mode hashes source files with SHA-256 even when size and timestamp match. Detects same-size/timestamp edits at higher CPU/I/O cost."
+                : "Fast mode checks file size and modified timestamp; Strict mode hashes source files when metadata matches.";
+        }
+
+        private void CboChangeDetectionMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isInitializing) return;
+            if (CboChangeDetectionMode.SelectedItem is ComboBoxItem item &&
+                item.Tag is string tag &&
+                Enum.TryParse<LocalChangeDetectionMode>(tag, ignoreCase: true, out var selectedMode))
+            {
+                _changeDetectionMode = selectedMode;
+                UpdateChangeDetectionHint(_changeDetectionMode);
                 SaveWindowPlacementSettings();
             }
         }
@@ -1470,7 +1524,7 @@ namespace xBackup
             string mountedDrive = string.Empty;
             bool mountedByUs = false;
 
-            List<string> filesToProcess = [];
+            long totalScannedCount = checkpoint?.FilesToProcess.Count ?? 0;
             long backedUpCount = checkpoint?.BackedUpCount ?? 0;
             long upToDateCount = checkpoint?.UpToDateCount ?? 0;
             long lockedCount = checkpoint?.LockedCount ?? 0;
@@ -1487,351 +1541,146 @@ namespace xBackup
                 {
                     int initialSizeGb = GetConfiguredContainerSizeGb();
                     string letter = GetSelectedDriveLetter(CboDriveLetter, "X");
-                    AppendLog($"Creating Home-PC ReFS VHDX container ({initialSizeGb} GB dynamic)...", AccentBrightBrush);
-                    VhdxManager.EnsureVhdxExists(vhdxPath, initialSizeGb, letter, "BackupReFS");
-                    AppendLog("Home-PC VHDX container created.", SuccessBrushColor);
+                    AppendLog($"Creating Home-PC VHDX container ({initialSizeGb} GB dynamic)...", AccentBrightBrush);
+                    string createdFs = VhdxManager.EnsureVhdxExists(vhdxPath, initialSizeGb, letter, "BackupReFS");
+                    AppendLog($"Home-PC VHDX container created ({createdFs}).", SuccessBrushColor);
                 }
 
                 string preStatus = VhdxManager.CheckVhdxMountStatus(vhdxPath);
-                AppendLog("Mounting Home-PC ReFS VHDX container...", AccentBrightBrush);
+                AppendLog("Mounting Home-PC VHDX container...", AccentBrightBrush);
                 mountedDrive = NormalizeDriveRoot(VhdxManager.MountVhdxAndGetLetter(vhdxPath, GetSelectedDriveLetter(CboDriveLetter, "X")));
                 mountedByUs = (preStatus == "NotMounted");
+                string actualFs = VhdxManager.GetVolumeFileSystem(mountedDrive);
                 Dispatcher.Invoke(() => UpdateHomeMountUi(mountedDrive));
-                AppendLog($"Home-PC VHDX attached at {mountedDrive} (mountedByUs={mountedByUs})", SuccessBrushColor);
+                AppendLog($"Home-PC {actualFs} VHDX attached at {mountedDrive} (mountedByUs={mountedByUs})", SuccessBrushColor);
 
                 Thread.Sleep(2000);
 
                 string dbPath = Path.Combine(mountedDrive, "BackupCatalog.db");
                 using (var catalog = new BackupCatalog(dbPath))
                 {
-                    // Clean up incomplete/failed snapshot folders FIRST (before any SQLite writes)
-                    // so recovery still works even when the VHDX has 0 bytes free.
-                    CleanupFailedSnapshots(catalog, mountedDrive);
-                    catalog.MarkAbandonedSnapshotsFailed();
-
-                    // Pre-flight container free-space check
                     try
                     {
                         var driveInfo = new DriveInfo(mountedDrive);
                         long freeBytes = driveInfo.AvailableFreeSpace;
                         long totalBytes = driveInfo.TotalSize;
-                        AppendLog($"Home-PC ReFS container space: {FormatBytes(freeBytes)} free of {FormatBytes(totalBytes)}.",
+                        AppendLog($"Home-PC {actualFs} container space: {FormatBytes(freeBytes)} free of {FormatBytes(totalBytes)}.",
                             freeBytes < 5L * 1024 * 1024 * 1024 ? AccentBrightBrush : MutedBrushColor);
 
-                        if (freeBytes < 256L * 1024 * 1024)
+                        if (freeBytes < 5L * 1024 * 1024 * 1024 && freeBytes >= 256L * 1024 * 1024)
                         {
-                            AppendLog("ERROR: Home-PC ReFS VHDX container is full (< 256 MB free). Expand it using 'Grow Container' on the Home-PC tab before running another backup.", DangerBrushColor);
-                            return;
-                        }
-                        if (freeBytes < 5L * 1024 * 1024 * 1024)
-                        {
-                            AppendLog("WARNING: Home-PC ReFS VHDX container is low on free space (< 5 GB). Consider expanding it using 'Grow Container' on the Home-PC tab.", AccentBrightBrush);
+                            AppendLog("WARNING: Home-PC VHDX container is low on free space (< 5 GB). Consider expanding it using 'Grow Container' on the Home-PC tab.", AccentBrightBrush);
                         }
                     }
                     catch { }
 
-                    string nowString = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
-                    string snapshotFolderName = $"Snapshot_{nowString}";
-                    string activeSnapshotDir = Path.Combine(mountedDrive, snapshotFolderName);
-
-                    var snapshot = catalog.CreateSnapshot(DateTime.Now);
-                    Directory.CreateDirectory(activeSnapshotDir);
-                    AppendLog($"Created snapshot folder: {snapshotFolderName}", AccentBrightBrush);
-
                     _errorDetailsReport.Clear();
-                    long totalScannedCount = 0;
-
                     if (checkpoint != null)
                     {
-                        filesToProcess = checkpoint.FilesToProcess;
-                        AppendLog($"Resumed discovery: {filesToProcess.Count:N0} files.", SuccessBrushColor);
+                        AppendLog($"Resumed discovery: {checkpoint.FilesToProcess.Count:N0} files.", SuccessBrushColor);
                     }
                     else
                     {
-                        AppendLog("Scanning Home-PC drives...", AccentBrightBrush);
-                        foreach (var sourceRoot in new List<string>(GlobalExclusions.SelectedDrives))
+                        AppendLog($"Scanning Home-PC drives (mode={_changeDetectionMode})...", AccentBrightBrush);
+                    }
+
+                    var engine = new LocalBackupEngine();
+                    var options = new LocalBackupOptions
+                    {
+                        BackupRootDirectory = mountedDrive,
+                        SourceRoots = [.. GlobalExclusions.SelectedDrives],
+                        IsPathIncluded = GlobalExclusions.IsPathIncluded,
+                        IsExactPathIncluded = GlobalExclusions.IsExactPathIncluded,
+                        HasIncludedChildren = GlobalExclusions.HasIncludedChildren,
+                        IsPathExcluded = IsPathExcluded,
+                        ChangeDetectionMode = _changeDetectionMode,
+                        EnableTransparentCompression = true,
+                        RetentionDays = GlobalExclusions.RetentionDays,
+                        RunRetentionAfterBackup = true,
+                        MinimumFreeSpaceBytes = 256L * 1024 * 1024,
+                        ResumedFilesToProcess = checkpoint?.FilesToProcess,
+                        ResumedStartIndex = checkpoint?.CurrentIndex ?? 0,
+                        InitialBackedUpCount = checkpoint?.BackedUpCount ?? 0,
+                        InitialUpToDateCount = checkpoint?.UpToDateCount ?? 0,
+                        InitialLockedCount = checkpoint?.LockedCount ?? 0,
+                        InitialBytesCopied = checkpoint?.TotalBytesMirrored ?? 0
+                    };
+
+                    var result = engine.RunSnapshot(
+                        catalog,
+                        options,
+                        cancellationToken,
+                        log: (lvl, msg) => AppendLog(msg, lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : lvl == "INFO" ? MutedBrushColor : DefaultTextBrush),
+                        onProgress: p => Dispatcher.Invoke(() =>
                         {
-                            if (!Directory.Exists(sourceRoot))
-                            {
-                                AppendLog($"WARNING: Selected drive '{sourceRoot}' is not available!", DangerBrushColor);
-                                continue;
-                            }
-                            DiscoverFilesRecursively(sourceRoot, filesToProcess, ref totalScannedCount, cancellationToken);
-                        }
-                        AppendLog($"Discovery complete: {filesToProcess.Count:N0} files matched.", SuccessBrushColor);
-                    }
-
-                    if (filesToProcess.Count == 0 && GlobalExclusions.SelectedDrives.Count > 0)
-                    {
-                        AppendLog("ERROR: Discovery matched 0 files across selected drives — aborting snapshot to prevent false deletions.", DangerBrushColor);
-                        catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Failed);
-                        try { if (Directory.Exists(activeSnapshotDir) && !Directory.EnumerateFileSystemEntries(activeSnapshotDir).Any()) Directory.Delete(activeSnapshotDir); } catch { }
-                        return;
-                    }
-
-                    Dispatcher.Invoke(() =>
-                    {
-                        LblScanned.Text = filesToProcess.Count.ToString("N0");
-                        PrgBar.Maximum = Math.Max(1, filesToProcess.Count);
-                    });
-
-                    int startIndex = checkpoint?.CurrentIndex ?? 0;
-                    var seenFilesIds = new HashSet<int>();
-
-                    for (int i = startIndex; i < filesToProcess.Count; i++)
-                    {
-                        if (cancellationToken.IsCancellationRequested)
+                            CurrentFilePath = p.CurrentFile;
+                            TxtProgressDetails.Text = $"[Home-PC • {p.CurrentIndex:N0}/{p.TotalFiles:N0}] {Path.GetFileName(p.CurrentFile)}";
+                            TxtProgressDetails.Foreground = AccentBrightBrush;
+                            PrgBar.Value = p.CurrentIndex;
+                            LblBackedUp.Text = p.BackedUpCount.ToString("N0");
+                            LblUpToDate.Text = p.UpToDateCount.ToString("N0");
+                            LblLocked.Text = p.LockedCount.ToString("N0");
+                            LblSavings.Text = FormatBytes(p.BytesCopied);
+                        }),
+                        onBeforeCancellationThrow: (idx, files, bu, utd, lck, bytes) =>
                         {
                             if (!_isSilentMode)
                             {
                                 SaveCheckpoint(new BackupCheckpoint
                                 {
                                     Timestamp = DateTime.Now,
-                                    FilesToProcess = filesToProcess,
-                                    CurrentIndex = i,
+                                    FilesToProcess = files,
+                                    CurrentIndex = idx,
                                     DestinationRoot = destRoot,
-                                    BackedUpCount = backedUpCount,
-                                    UpToDateCount = upToDateCount,
-                                    LockedCount = lockedCount,
-                                    TotalBytesMirrored = totalBytesMirrored
+                                    BackedUpCount = bu,
+                                    UpToDateCount = utd,
+                                    LockedCount = lck,
+                                    TotalBytesMirrored = bytes
                                 });
                             }
-                            cancellationToken.ThrowIfCancellationRequested();
-                        }
-
-                        var file = filesToProcess[i];
-                        int currentIndex = i + 1;
-
-                        if (currentIndex % 100 == 0 || currentIndex == filesToProcess.Count)
+                        },
+                        onDiscoveryComplete: count => Dispatcher.Invoke(() =>
                         {
-                            Dispatcher.Invoke(() =>
-                            {
-                                CurrentFilePath = file;
-                                TxtProgressDetails.Text = $"[Home-PC • {currentIndex:N0}/{filesToProcess.Count:N0}] {Path.GetFileName(file)}";
-                                TxtProgressDetails.Foreground = AccentBrightBrush;
-                                PrgBar.Value = currentIndex;
-                                LblBackedUp.Text = backedUpCount.ToString("N0");
-                                LblUpToDate.Text = upToDateCount.ToString("N0");
-                                LblLocked.Text = lockedCount.ToString("N0");
-                                LblSavings.Text = FormatBytes(totalBytesMirrored);
-                            });
-                        }
+                            LblScanned.Text = count.ToString("N0");
+                            PrgBar.Maximum = Math.Max(1, count);
+                        }));
 
-                        FileInfo sourceFi;
-                        try
-                        {
-                            sourceFi = new FileInfo(file);
-                            if (!sourceFi.Exists) continue;
-                        }
-                        catch { lockedCount++; continue; }
+                    totalScannedCount = result.ScannedCount;
+                    backedUpCount = result.BackedUpCount;
+                    upToDateCount = result.UpToDateCount;
+                    lockedCount = result.LockedOrSkippedCount;
+                    totalBytesMirrored = result.BytesCopied;
+                    purgedFilesCount = result.DeletedCount;
+                    _errorDetailsReport.AddRange(result.Errors);
 
-                        var catalogFile = catalog.GetOrCreateFile(file);
-                        seenFilesIds.Add(catalogFile.Id);
-                        var latestVersion = catalog.GetLatestVersion(catalogFile.Id);
+                    if (result.AbortedLowSpace)
+                    {
+                        AppendLog($"ERROR: Home-PC {actualFs} VHDX container is full (< 256 MB free). Expand it using 'Grow Container' on the Home-PC tab before running another backup.", DangerBrushColor);
+                        return;
+                    }
 
-                        bool needsCopy = true;
-                        ChangeType changeType = ChangeType.New;
-
-                        if (latestVersion != null && latestVersion.ChangeType != ChangeType.Deleted && !latestVersion.IsCorrupted)
-                        {
-                            bool sizeMatch = latestVersion.Size == sourceFi.Length;
-                            bool dateMatch = latestVersion.LastWriteUtc.ToUniversalTime().Ticks == sourceFi.LastWriteTimeUtc.Ticks;
-                            if (sizeMatch && dateMatch) needsCopy = false;
-                            else changeType = ChangeType.Modified;
-                        }
-
-                        if (!needsCopy) { upToDateCount++; continue; }
-
-                        string relativeStructurePath = MapToBackupPath(file);
-                        string destFilePath = Path.Combine(activeSnapshotDir, relativeStructurePath);
-                        string tempFilePath = destFilePath + ".tmp";
-
-                        try
-                        {
-                            string? parentDir = Path.GetDirectoryName(destFilePath);
-                            if (parentDir != null && !Directory.Exists(parentDir)) Directory.CreateDirectory(parentDir);
-
-                            string hash;
-                            using (var sourceStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                            using (var destStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write))
-                            using (var sha256 = SHA256.Create())
-                            {
-                                byte[] buffer = new byte[81920];
-                                int bytesRead;
-                                long totalRead = 0;
-                                while ((bytesRead = sourceStream.Read(buffer, 0, buffer.Length)) > 0)
-                                {
-                                    sha256.TransformBlock(buffer, 0, bytesRead, buffer, 0);
-                                    destStream.Write(buffer, 0, bytesRead);
-                                    totalRead += bytesRead;
-                                }
-                                sha256.TransformFinalBlock(buffer, 0, 0);
-                                hash = BitConverter.ToString(sha256.Hash!).Replace("-", "").ToLowerInvariant();
-                                if (totalRead != sourceFi.Length) throw new IOException("Copied file size mismatch.");
-                            }
-
-                            File.Move(tempFilePath, destFilePath, overwrite: true);
-                            File.SetLastWriteTimeUtc(destFilePath, sourceFi.LastWriteTimeUtc);
-                            CompressFileTransparently(destFilePath);
-
-                            catalog.AddFileVersion(new FileVersion
-                            {
-                                FileId = catalogFile.Id,
-                                SnapshotId = snapshot.Id,
-                                BackupPath = Path.Combine(snapshotFolderName, relativeStructurePath),
-                                Size = sourceFi.Length,
-                                LastWriteUtc = sourceFi.LastWriteTimeUtc,
-                                Hash = hash,
-                                ChangeType = changeType
-                            });
-
-                            totalBytesMirrored += sourceFi.Length;
-                            backedUpCount++;
-                        }
-                        catch (Exception ex)
-                        {
-                            try { if (File.Exists(tempFilePath)) File.Delete(tempFilePath); } catch { }
-                            lockedCount++;
-                            _errorDetailsReport.Add($"-> {file} | Reason: {ex.Message}");
-                        }
+                    if (result.AbortedNoFiles)
+                    {
+                        AppendLog("ERROR: Discovery matched 0 files or selected drives were unavailable — aborted snapshot to prevent false deletions.", DangerBrushColor);
+                        return;
                     }
 
                     DeleteCheckpoint();
-
-                    // Deletion tracking
-                    if (!Dispatcher.HasShutdownStarted)
-                    {
-                        Dispatcher.BeginInvoke(() =>
-                        {
-                            CurrentFilePath = null;
-                            TxtProgressDetails.Text = "Tracking deletions...";
-                            TxtProgressDetails.Foreground = AccentBrightBrush;
-                        });
-                    }
-                    AppendLog("Tracking deletions...", MutedBrushColor);
-                    foreach (var f in catalog.GetAllFiles())
-                    {
-                        if (!seenFilesIds.Contains(f.Id))
-                        {
-                            bool inScope = GlobalExclusions.IsPathIncluded(f.SourcePath);
-                            if (inScope && !IsPathExcluded(f.SourcePath))
-                            {
-                                var lastV = catalog.GetLatestVersion(f.Id);
-                                if (lastV != null && lastV.ChangeType != ChangeType.Deleted)
-                                {
-                                    catalog.AddFileVersion(new FileVersion
-                                    {
-                                        FileId = f.Id,
-                                        SnapshotId = snapshot.Id,
-                                        ChangeType = ChangeType.Deleted
-                                    });
-                                    purgedFilesCount++;
-                                }
-                            }
-                        }
-                    }
-
-                    catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Complete);
                     AppendLog($"Home-PC backup finished: {backedUpCount:N0} copied, {upToDateCount:N0} up-to-date, {purgedFilesCount:N0} deleted.", SuccessBrushColor);
 
-                    // History retention pruning (runs AFTER snapshot is Complete so promoted versions
-                    // are moved to the oldest retained Complete snapshot, preserving full point-in-time history)
-                    try
+                    if (result.Retention != null)
                     {
-                        var completedSnapshots = catalog.GetCompletedSnapshots()
-                            .OrderBy(s => s.Id)
-                            .ToList();
-
-                        var expiredSnapshots = completedSnapshots
-                            .Where(s => (DateTime.Today - s.SnapshotDate).TotalDays > GlobalExclusions.RetentionDays)
-                            .ToList();
-
-                        var retainedSnapshots = completedSnapshots
-                            .Where(s => (DateTime.Today - s.SnapshotDate).TotalDays <= GlobalExclusions.RetentionDays)
-                            .ToList();
-
-                        int prunedFoldersCount = 0;
-                        int promotedFilesCount = 0;
-
-                        if (expiredSnapshots.Count > 0 && retainedSnapshots.Count > 0)
+                        if (result.Retention.PrunedSnapshotCount > 0 || result.Retention.PromotedVersionsCount > 0)
                         {
-                            var targetSnap = retainedSnapshots[0];
-                            string targetSnapFolderName = $"Snapshot_{targetSnap.SnapshotDate:yyyy-MM-dd_HHmmss}";
-                            Directory.CreateDirectory(Path.Combine(mountedDrive, targetSnapFolderName));
-
-                            foreach (var oldSnap in expiredSnapshots)
+                            AppendLog($"Retention complete: retained {result.Retention.RetainedSnapshotCount}, pruned {result.Retention.PrunedSnapshotCount}/{result.Retention.ExpiredSnapshotCount} expired snapshots, promoted {result.Retention.PromotedVersionsCount:N0} versions, reclaimed {FormatBytes(result.Retention.ReclaimedBytes)}.", SuccessBrushColor);
+                        }
+                        if (!result.Retention.Succeeded)
+                        {
+                            foreach (var fail in result.Retention.Failures)
                             {
-                                AppendLog($"Smart-pruning expired snapshot: {oldSnap.SnapshotDate:yyyy-MM-dd HH:mm:ss}", AccentBrightBrush);
-                                var candidateFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                                {
-                                    $"Snapshot_{oldSnap.SnapshotDate:yyyy-MM-dd_HHmmss}"
-                                };
-
-                                var versions = catalog.GetFileVersionsForSnapshot(oldSnap.Id);
-                                foreach (var v in versions)
-                                {
-                                    if (v.ChangeType == ChangeType.Deleted || string.IsNullOrEmpty(v.BackupPath)) continue;
-
-                                    int firstSlash = v.BackupPath.IndexOf(Path.DirectorySeparatorChar);
-                                    if (firstSlash == -1) firstSlash = v.BackupPath.IndexOf('/');
-                                    if (firstSlash != -1)
-                                    {
-                                        candidateFolders.Add(v.BackupPath[..firstSlash]);
-                                    }
-
-                                    string oldFull = Path.Combine(mountedDrive, v.BackupPath);
-                                    if (!File.Exists(oldFull)) continue;
-
-                                    // Preserve any version still needed by the oldest retained snapshot (and any snapshots after it)
-                                    if (!v.IsCorrupted && !catalog.HasCompletedVersionBetween(v.FileId, oldSnap.Id, targetSnap.Id))
-                                    {
-                                        try
-                                        {
-                                            if (firstSlash != -1)
-                                            {
-                                                string relativeSubPath = v.BackupPath[(firstSlash + 1)..];
-                                                string newRelative = Path.Combine(targetSnapFolderName, relativeSubPath);
-                                                string newFull = Path.Combine(mountedDrive, newRelative);
-                                                if (!string.Equals(oldFull, newFull, StringComparison.OrdinalIgnoreCase))
-                                                {
-                                                    string? parent = Path.GetDirectoryName(newFull);
-                                                    if (parent != null && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                                                    File.Move(oldFull, newFull, true);
-                                                }
-                                                catalog.UpdateVersionLocation(v.Id, targetSnap.Id, newRelative);
-                                                promotedFilesCount++;
-                                            }
-                                        }
-                                        catch { }
-                                    }
-                                }
-
-                                catalog.DeleteSnapshot(oldSnap.Id);
-
-                                // Only delete exact snapshot folders that are no longer referenced by any remaining snapshot
-                                foreach (var folderName in candidateFolders)
-                                {
-                                    if (string.Equals(folderName, targetSnapFolderName, StringComparison.OrdinalIgnoreCase)) continue;
-                                    if (catalog.IsFolderReferencedByOtherSnapshots(folderName, oldSnap.Id)) continue;
-                                    string dirPath = Path.Combine(mountedDrive, folderName);
-                                    if (Directory.Exists(dirPath))
-                                    {
-                                        try { Directory.Delete(dirPath, true); } catch { }
-                                    }
-                                }
-
-                                prunedFoldersCount++;
+                                AppendLog($"Retention warning: {fail}", DangerBrushColor);
                             }
                         }
-
-                        if (prunedFoldersCount > 0)
-                        {
-                            AppendLog($"Retention complete: pruned {prunedFoldersCount} snapshots, promoted {promotedFilesCount:N0} files to {retainedSnapshots[0].SnapshotDate:yyyy-MM-dd}.", SuccessBrushColor);
-                        }
-                    }
-                    catch (Exception rentEx)
-                    {
-                        AppendLog($"Retention warning: {rentEx.Message}", AccentBrightBrush);
                     }
 
                     if (_isSilentMode && _integrityCheckCycle != IntegrityCheckCycle.Disabled)
@@ -1846,7 +1695,7 @@ namespace xBackup
             }
             catch (SqliteException sqlEx) when (sqlEx.SqliteErrorCode == 13)
             {
-                AppendLog("Home-PC engine error: ReFS VHDX container ran out of disk space (SQLite full). Expand the container using 'Grow Container' on the Home-PC tab and re-run.", DangerBrushColor);
+                AppendLog("Home-PC engine error: VHDX container ran out of disk space (SQLite full). Expand the container using 'Grow Container' on the Home-PC tab and re-run.", DangerBrushColor);
             }
             catch (Exception ex)
             {
@@ -1854,69 +1703,20 @@ namespace xBackup
             }
             finally
             {
-                WriteBackupReport(destRoot, filesToProcess.Count, backedUpCount, upToDateCount, lockedCount, purgedFilesCount, totalBytesMirrored);
+                WriteBackupReport(destRoot, totalScannedCount, backedUpCount, upToDateCount, lockedCount, purgedFilesCount, totalBytesMirrored);
 
                 if (mountedByUs || forceDismountOnFinish)
                 {
                     bool ok = VhdxManager.DismountVhdxVerified(
                         vhdxPath,
                         "Home-PC",
-                        (msg, isWarn) => AppendLog(msg, isWarn ? AccentBrightBrush : SuccessBrushColor));
+                        (msg, isWarn) => AppendLog(msg, isWarn ? DangerBrushColor : SuccessBrushColor));
+                    if (!ok)
+                    {
+                        AppendLog("ERROR: Home-PC VHDX container failed to dismount cleanly.", DangerBrushColor);
+                    }
                     Dispatcher.Invoke(() => UpdateHomeMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath)));
                 }
-            }
-        }
-
-        private void CleanupFailedSnapshots(BackupCatalog catalog, string mountedDrive)
-        {
-            try
-            {
-                var failedSnapshots = catalog.GetFailedSnapshots(includeRunning: true);
-                if (failedSnapshots.Count == 0) return;
-
-                int cleanedCount = 0;
-                foreach (var failed in failedSnapshots)
-                {
-                    var candidateFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        $"Snapshot_{failed.SnapshotDate:yyyy-MM-dd_HHmmss}"
-                    };
-
-                    foreach (var v in catalog.GetFileVersionsForSnapshot(failed.Id))
-                    {
-                        if (string.IsNullOrEmpty(v.BackupPath)) continue;
-                        int firstSlash = v.BackupPath.IndexOf(Path.DirectorySeparatorChar);
-                        if (firstSlash == -1) firstSlash = v.BackupPath.IndexOf('/');
-                        if (firstSlash > 0)
-                        {
-                            candidateFolders.Add(v.BackupPath[..firstSlash]);
-                        }
-                    }
-
-                    // Delete unreferenced snapshot folders BEFORE deleting SQLite rows so disk space
-                    // is reclaimed even if the VHDX is completely full (0 bytes free).
-                    foreach (var folderName in candidateFolders)
-                    {
-                        if (catalog.IsFolderReferencedByOtherSnapshots(folderName, failed.Id)) continue;
-                        string dirPath = Path.Combine(mountedDrive, folderName);
-                        if (Directory.Exists(dirPath))
-                        {
-                            try { Directory.Delete(dirPath, true); } catch { }
-                        }
-                    }
-
-                    catalog.DeleteSnapshot(failed.Id);
-                    cleanedCount++;
-                }
-
-                if (cleanedCount > 0)
-                {
-                    AppendLog($"Cleaned up {cleanedCount} incomplete/failed snapshot(s) to reclaim container space.", AccentBrightBrush);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("CLEANUP", $"Failed-snapshot cleanup warning: {ex.Message}");
             }
         }
 
@@ -1978,27 +1778,6 @@ namespace xBackup
                     size = parsed;
             });
             return size;
-        }
-
-        private static void CompressFileTransparently(string filePath)
-        {
-            try
-            {
-                string ext = Path.GetExtension(filePath).ToLowerInvariant();
-                string[] skipExtensions = [".zip", ".7z", ".rar", ".gz", ".iso", ".png", ".jpg", ".jpeg", ".mp4", ".mov", ".mp3", ".exe", ".msi"];
-                if (skipExtensions.Contains(ext)) return;
-
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "compact.exe",
-                    Arguments = $"/c /i /exe:lzx \"{filePath}\"",
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                };
-                using var process = Process.Start(psi);
-                process?.WaitForExit(15000);
-            }
-            catch { }
         }
 
         private static string NormalizeDriveRoot(string drive)
@@ -2386,77 +2165,10 @@ namespace xBackup
         // =========================================================================
         // FILE DISCOVERY & HELPERS
         // =========================================================================
-        private void DiscoverFilesRecursively(string currentDir, List<string> files, ref long scannedCount, CancellationToken cancellationToken, bool ancestorFullyIncluded = false)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                if (new DirectoryInfo(currentDir).Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
-            }
-            catch { return; }
-
-            if (GlobalExclusions.IsDefaultExcluded(currentDir, isDirectory: true)) return;
-
-            bool isFullyIncluded = ancestorFullyIncluded || GlobalExclusions.IsExactPathIncluded(currentDir);
-            bool hasIncludedChildren = !isFullyIncluded && GlobalExclusions.HasIncludedChildren(currentDir);
-
-            // Smart scope pruning:
-            // - Fully selected folder (isFullyIncluded): all new/existing files & subfolders are auto-included.
-            // - Partially selected folder (hasIncludedChildren): only explicitly selected children are traversed;
-            //   brand-new sibling files/folders are NOT auto-added.
-            // - Unselected folder: skip the entire branch immediately without scanning disk.
-            if (!isFullyIncluded && !hasIncludedChildren) return;
-            if (isFullyIncluded && GlobalExclusions.IsCustomExcluded(currentDir)) return;
-
-            try
-            {
-                foreach (var f in Directory.GetFiles(currentDir))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    scannedCount++;
-                    try
-                    {
-                        var fi = new FileInfo(f);
-                        if (fi.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        if (fi.Attributes.HasFlag(FileAttributes.System)) continue;
-                    }
-                    catch { continue; }
-
-                    bool fileIncluded = isFullyIncluded || GlobalExclusions.IsExactPathIncluded(f);
-                    if (fileIncluded && !IsPathExcluded(f, isDirectory: false)) files.Add(f);
-                }
-            }
-            catch (Exception dirEx)
-            {
-                scannedCount++;
-                _errorDetailsReport.Add($"-> Scope Folder Lock: {currentDir} | {dirEx.Message}");
-                return;
-            }
-
-            try
-            {
-                foreach (var d in Directory.GetDirectories(currentDir))
-                {
-                    DiscoverFilesRecursively(d, files, ref scannedCount, cancellationToken, isFullyIncluded);
-                }
-            }
-            catch (Exception subEx)
-            {
-                _errorDetailsReport.Add($"-> Subfolder Lock: {currentDir} | {subEx.Message}");
-            }
-        }
-
         private static bool IsPathExcluded(string fullPath, bool isDirectory = false)
         {
             string lower = fullPath.ToLowerInvariant();
             return GlobalExclusions.IsCustomExcluded(lower) || GlobalExclusions.IsDefaultExcluded(fullPath, isDirectory);
-        }
-
-        private static string MapToBackupPath(string fullPath)
-        {
-            if (fullPath.Length >= 3 && fullPath[1] == ':' && fullPath[2] == '\\')
-                return Path.Combine(char.ToUpper(fullPath[0]).ToString(), fullPath[3..]);
-            return fullPath;
         }
 
         private static string FormatBytes(long bytes) => XServerBackupEngine.FormatBytes(bytes);
@@ -2498,6 +2210,8 @@ namespace xBackup
             TxtGDriveApiKey.Text = _gdriveSettings.ApiKey;
             TxtGDriveMaxFileMb.Text = _gdriveSettings.MaxFileSizeMb.ToString();
             TxtGDrivePollMin.Text = Math.Max(0, _gdriveSettings.RemotePollIntervalMinutes).ToString();
+            TxtGDriveQuotaWarnPct.Text = _gdriveSettings.QuotaWarningThresholdPercent.ToString();
+            TxtGDriveQuotaCritPct.Text = _gdriveSettings.QuotaCriticalThresholdPercent.ToString();
             TxtGDriveExclFolders.Text = _gdriveSettings.ExcludeFolderNames;
             TxtGDriveExclExts.Text = _gdriveSettings.ExcludeExtensions;
             ChkGDriveFollowSymlinks.IsChecked = _gdriveSettings.FollowSymlinks;
@@ -2542,6 +2256,12 @@ namespace xBackup
 
             if (int.TryParse(TxtGDrivePollMin.Text.Trim(), out int pollMin) && pollMin >= 0)
                 _gdriveSettings.RemotePollIntervalMinutes = Math.Clamp(pollMin, 0, 1440);
+
+            if (int.TryParse(TxtGDriveQuotaWarnPct.Text.Trim(), out int warnPct))
+                _gdriveSettings.QuotaWarningThresholdPercent = Math.Clamp(warnPct, 1, 100);
+
+            if (int.TryParse(TxtGDriveQuotaCritPct.Text.Trim(), out int critPct))
+                _gdriveSettings.QuotaCriticalThresholdPercent = Math.Clamp(critPct, _gdriveSettings.QuotaWarningThresholdPercent, 100);
 
             _gdriveSettings.ExcludeFolderNames = TxtGDriveExclFolders.Text.Trim();
             _gdriveSettings.ExcludeExtensions = TxtGDriveExclExts.Text.Trim();
@@ -2600,6 +2320,29 @@ namespace xBackup
                     TxtGDriveQuotaText.Text = snap.IsConnected
                         ? $"{GDriveSyncEngine.FormatBytes(snap.QuotaUsedBytes)} used • {snap.IndexedRemoteCount:N0} remote items indexed"
                         : "Storage quota: Connect to inspect";
+                }
+
+                if (snap.ApiQuota != null)
+                {
+                    var aq = snap.ApiQuota;
+                    double barPct = Math.Clamp(Math.Max(aq.UserUsagePercent, aq.ProjectUsagePercent), 0, 100);
+                    PrgGDriveApiQuota.Value = barPct;
+                    string unclassPart = aq.UnclassifiedRequestsInWindow > 0 ? $" • {aq.UnclassifiedRequestsInWindow} unclassified" : string.Empty;
+                    string pausePart = aq.IsRateLimitPaused ? " • RATE-LIMIT PAUSED" : string.Empty;
+                    TxtGDriveApiQuotaText.Text =
+                        $"Estimated API Quota (xBackup-observed, 60s): {aq.ObservedUnitsInWindow:N0} / {aq.UserLimitPerMinute:N0} user units ({aq.UserUsagePercent:F1}%), " +
+                        $"{aq.ProjectUsagePercent:F1}% project ({aq.ProjectLimitPerMinute:N0}) • {aq.WindowSecondsRemaining}s window{unclassPart}{pausePart}";
+                    TxtGDriveApiQuotaText.Foreground = aq.AlertLevel == DriveQuotaAlertLevel.Critical || aq.IsRateLimitPaused
+                        ? DangerBrushColor
+                        : aq.AlertLevel == DriveQuotaAlertLevel.Warning
+                            ? AccentBrightBrush
+                            : DefaultTextBrush;
+
+                    string rlInfo = aq.LastRateLimitUtc.HasValue
+                        ? $" Last rate-limit: HTTP {aq.LastRateLimitStatusCode} ({aq.LastRateLimitReason}) at {aq.LastRateLimitUtc.Value.LocalDateTime:T}."
+                        : string.Empty;
+                    TxtGDriveApiQuotaNote.Text =
+                        "Estimate covers xBackup requests only; other apps sharing the same Google Cloud project consume shared project quota. Drive storage / Google AI Pro plans do not increase API quota." + rlInfo;
                 }
 
                 string lastWhen = snap.LastSyncUtc.HasValue ? snap.LastSyncUtc.Value.ToLocalTime().ToString("g") : "Never";
