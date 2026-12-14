@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -47,6 +48,7 @@ namespace xBackup.GDrive
     public sealed class GDriveSyncEngine : IDisposable
     {
         private static readonly TimeSpan ReconnectRescanThreshold = TimeSpan.FromMinutes(5);
+        private static readonly Regex ConflictArtifactRegex = new(@"\.conflict\d+(?:-(?:wal|shm|journal))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly GDriveSettings _settings;
         private readonly GDriveIndexStore _store;
@@ -877,7 +879,9 @@ namespace xBackup.GDrive
 
             string fileName = segments.Length > 0 ? segments[^1] : relPath;
             if (fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) ||
-                fileName.Equals("thumbs.db", StringComparison.OrdinalIgnoreCase))
+                fileName.Equals("thumbs.db", StringComparison.OrdinalIgnoreCase) ||
+                fileName.Equals("parent.lock", StringComparison.OrdinalIgnoreCase) ||
+                ConflictArtifactRegex.IsMatch(fileName))
                 return true;
 
             string ext = Path.GetExtension(fileName);

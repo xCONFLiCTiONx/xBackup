@@ -178,7 +178,7 @@ namespace xBackup.GDrive
             ".git, .vs, .idea, node_modules, bin, obj, $RECYCLE.BIN, System Volume Information, Cache, Code Cache, GPUCache, Temp, __pycache__";
 
         public string ExcludeExtensions { get; set; } =
-            ".tmp, .bak, .log, .vhdx, .vhd, .vmdk, .iso, .img, .ds_store, desktop.ini, thumbs.db";
+            ".tmp, .bak, .log, .vhdx, .vhd, .vmdk, .iso, .img, .ds_store, desktop.ini, thumbs.db, .db-wal, .db-shm, .db-journal, .sqlite-wal, .sqlite-shm, .sqlite-journal, .lock, .pending";
 
         public List<GDriveFolderMapping> FolderMappings { get; set; } = [];
 

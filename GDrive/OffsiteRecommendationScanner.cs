@@ -152,7 +152,7 @@ namespace xBackup.GDrive
 
         private static readonly string[] HighValueAppDataRelativePaths =
         [
-            @"Local\xRepoNotes",
+            @"Local\xRepoNotes\Backups",
             @"Roaming\Obsidian",
             @"Roaming\KeePass",
             @"Local\1Password",
