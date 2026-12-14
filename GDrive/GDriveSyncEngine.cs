@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,8 @@ namespace xBackup.GDrive
         public int IndexedRemoteCount { get; init; }
         public long UploadedCount { get; init; }
         public long DownloadedCount { get; init; }
+        public long RemoteDeletedCount { get; init; }
+        public long LocalDeletedCount { get; init; }
         public long UpToDateCount { get; init; }
         public long SkippedCount { get; init; }
         public long ConflictSkippedCount { get; init; }
@@ -55,12 +58,29 @@ namespace xBackup.GDrive
         private readonly GoogleDriveApiClient _api;
         private readonly SemaphoreSlim _syncGate = new(1, 1);
 
+        private enum WatchAction
+        {
+            Upsert,
+            Delete,
+            Rename
+        }
+
+        private sealed record PendingWatchItem(
+            WatchAction Action,
+            GDriveFolderMapping Mapping,
+            string FullPath,
+            string RelPath,
+            string? OldRelPath,
+            DateTime DueUtc);
+
         private readonly List<(FileSystemWatcher Watcher, SymlinkWatchTarget Target)> _watchers = [];
-        private readonly ConcurrentDictionary<string, (GDriveFolderMapping Mapping, string FullPath, string RelPath, DateTime DueUtc)> _pendingWatchEvents = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, PendingWatchItem> _pendingWatchEvents = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, DateTime> _suppressWatcherUntilUtc = new(StringComparer.OrdinalIgnoreCase);
 
         private CancellationTokenSource? _engineCts;
         private CancellationTokenSource? _activeSyncCts;
         private Task? _debounceWorkerTask;
+        private Task? _remotePollWorkerTask;
 
         private bool _isRunning;
         private bool _isSyncing;
@@ -81,6 +101,8 @@ namespace xBackup.GDrive
 
         private long _uploaded;
         private long _downloaded;
+        private long _remoteDeleted;
+        private long _localDeleted;
         private long _upToDate;
         private long _skipped;
         private long _conflicts;
@@ -117,6 +139,7 @@ namespace xBackup.GDrive
             NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
             SetupWatchers();
             StartDebounceWorker(_engineCts.Token);
+            StartRemotePollWorker(_engineCts.Token);
 
             if (_settings.AutoConnectOnStartup && HasAnyCredentials(_settings))
             {
@@ -221,7 +244,7 @@ namespace xBackup.GDrive
             try { _activeSyncCts?.Cancel(); } catch { }
         }
 
-        public async Task RunReconcileAsync(bool forceFullRemoteBootstrap, string triggerReason = "Manual sync")
+        public async Task RunReconcileAsync(bool forceFullRemoteBootstrap, string triggerReason = "Manual sync", bool skipRemoteDeltaFetch = false)
         {
             if (!await _syncGate.WaitAsync(0).ConfigureAwait(false))
             {
@@ -252,22 +275,25 @@ namespace xBackup.GDrive
                 }
 
                 // 1. Fast remote index sync (full flat bulk scan only on first run or Force Rescan; delta changes otherwise)
-                var statusReporter = new Progress<string>(msg => UpdateProgress(msg, 0, indeterminate: true));
-                bool hasToken = !string.IsNullOrWhiteSpace(_store.GetMeta("start_page_token"));
+                if (!skipRemoteDeltaFetch)
+                {
+                    var statusReporter = new Progress<string>(msg => UpdateProgress(msg, 0, indeterminate: true));
+                    bool hasToken = !string.IsNullOrWhiteSpace(_store.GetMeta("start_page_token"));
 
-                if (forceFullRemoteBootstrap || !hasToken)
-                {
-                    UpdateProgress("Building fast Google Drive metadata & MD5 index...", 0, indeterminate: true);
-                    var (total, _) = await _api.BootstrapFullIndexAsync(_store, statusReporter, ct).ConfigureAwait(false);
-                    Log("INFO", $"Indexed {total:N0} Google Drive items in fast bulk pass.");
-                }
-                else
-                {
-                    UpdateProgress("Checking Google Drive delta changes since last sync...", 0, indeterminate: true);
-                    var (deltas, _) = await _api.ApplyDeltaChangesAsync(_store, statusReporter, ct).ConfigureAwait(false);
-                    Log("INFO", deltas == 0
-                        ? "Google Drive remote state unchanged (0 deltas)."
-                        : $"Applied {deltas:N0} remote Drive delta change(s).");
+                    if (forceFullRemoteBootstrap || !hasToken)
+                    {
+                        UpdateProgress("Building fast Google Drive metadata & MD5 index...", 0, indeterminate: true);
+                        var (total, _) = await _api.BootstrapFullIndexAsync(_store, statusReporter, ct).ConfigureAwait(false);
+                        Log("INFO", $"Indexed {total:N0} Google Drive items in fast bulk pass.");
+                    }
+                    else
+                    {
+                        UpdateProgress("Checking Google Drive delta changes since last sync...", 0, indeterminate: true);
+                        var (deltas, _) = await _api.ApplyDeltaChangesAsync(_store, statusReporter, ct).ConfigureAwait(false);
+                        Log("INFO", deltas == 0
+                            ? "Google Drive remote state unchanged (0 deltas)."
+                            : $"Applied {deltas:N0} remote Drive delta change(s).");
+                    }
                 }
 
                 // Refresh default root display name if needed
@@ -283,7 +309,7 @@ namespace xBackup.GDrive
 
                 var exclusionRules = ParseExclusionSets(_settings);
 
-                // 2. Compare each mapping against indexed remote subtree using Size + MD5 hash
+                // 2. Compare each mapping against indexed remote subtree + 3-way sync_baseline
                 for (int mIdx = 0; mIdx < enabledMappings.Count; mIdx++)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -296,8 +322,10 @@ namespace xBackup.GDrive
 
                     string targetFolderId = await ResolveMappingTargetFolderIdAsync(mapping, ct).ConfigureAwait(false);
                     mapping.RemoteDisplayPath = _store.GetFolderDisplayPath(targetFolderId);
+                    string mappingKey = BuildMappingKey(mapping.LocalPath, targetFolderId);
 
                     var (remoteFiles, remoteFolders) = _store.BuildSubtreeIndex(targetFolderId);
+                    var baseline = _store.GetBaselineForMapping(mappingKey);
 
                     UpdateProgress($"Scanning local files in {mapping.DisplayName}...", 0, indeterminate: true);
                     bool followLinks = _settings.FollowSymlinks && mapping.FollowSymlinks;
@@ -309,6 +337,9 @@ namespace xBackup.GDrive
 
                     Log("INFO", $"[{mapping.DisplayName} -> {mapping.RemoteDisplayPath}] {localFiles.Count:N0} local files, {remoteFiles.Count:N0} indexed remote files.");
 
+                    var localSet = new HashSet<string>(localFiles.Select(f => f.RelativePath), StringComparer.OrdinalIgnoreCase);
+
+                    // 2a. Reconcile local files against remote + baseline
                     int totalLocal = localFiles.Count;
                     for (int i = 0; i < totalLocal; i++)
                     {
@@ -335,7 +366,8 @@ namespace xBackup.GDrive
                         try
                         {
                             remoteFiles.TryGetValue(lf.RelativePath, out var remoteMatch);
-                            await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatch, remoteFolders, ct).ConfigureAwait(false);
+                            baseline.TryGetValue(lf.RelativePath, out var baseEntry);
+                            await ReconcileLocalFileAsync(lf, mapping.LocalPath, targetFolderId, mappingKey, remoteMatch, baseEntry, remoteFolders, ct).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
                         {
@@ -349,7 +381,8 @@ namespace xBackup.GDrive
                             try
                             {
                                 remoteFiles.TryGetValue(lf.RelativePath, out var remoteMatchRetry);
-                                await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatchRetry, remoteFolders, ct).ConfigureAwait(false);
+                                baseline.TryGetValue(lf.RelativePath, out var baseEntryRetry);
+                                await ReconcileLocalFileAsync(lf, mapping.LocalPath, targetFolderId, mappingKey, remoteMatchRetry, baseEntryRetry, remoteFolders, ct).ConfigureAwait(false);
                             }
                             catch (OperationCanceledException)
                             {
@@ -368,35 +401,130 @@ namespace xBackup.GDrive
                         }
                     }
 
-                    // 3. Optional Two-Way download (ONLY when user explicitly switches away from UploadOnly)
-                    if (_settings.Mode == GDriveSyncMode.TwoWay)
+                    // 2b. Reconcile remote-only files (trashes remote files deleted locally, or downloads new/modified remote files in TwoWay mode)
+                    bool massDeleteGuardTripped = _settings.DeleteRemoteOnLocalDelete && baseline.Count >= 10 && localFiles.Count == 0;
+                    if (massDeleteGuardTripped)
                     {
-                        var localSet = new HashSet<string>(localFiles.Select(f => f.RelativePath), StringComparer.OrdinalIgnoreCase);
-                        foreach (var kv in remoteFiles)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            if (localSet.Contains(kv.Key)) continue;
-                            if (kv.Value.MimeType.StartsWith("application/vnd.google-apps.", StringComparison.OrdinalIgnoreCase)) continue;
-                            if (IsFileExcluded(kv.Key, kv.Value.Size, exclusionRules)) continue;
+                        Log("WARN", $"[{mapping.DisplayName}] Local folder appears empty while {baseline.Count:N0} files were previously synced — skipping remote deletions as a safety guard.");
+                    }
 
-                            string destLocal = Path.Combine(mapping.LocalPath, kv.Key.Replace('/', '\\'));
-                            try
+                    bool allowRemoteDelete = _settings.DeleteRemoteOnLocalDelete && !_api.IsReadOnlyApiKey && !massDeleteGuardTripped;
+                    var trashedParentFolderIds = new HashSet<string>(StringComparer.Ordinal);
+
+                    foreach (var kv in remoteFiles)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (localSet.Contains(kv.Key)) continue;
+                        if (kv.Value.MimeType.StartsWith("application/vnd.google-apps.", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsFileExcluded(kv.Key, kv.Value.Size, exclusionRules)) continue;
+
+                        string destLocal = Path.Combine(mapping.LocalPath, kv.Key.Replace('/', '\\'));
+                        baseline.TryGetValue(kv.Key, out var baseEntry);
+
+                        try
+                        {
+                            if (baseEntry != null)
                             {
+                                // File was previously synced and is now missing locally
+                                if (allowRemoteDelete)
+                                {
+                                    var liveRemote = await _api.GetSingleFileMetadataAsync(kv.Value.Id, ct).ConfigureAwait(false);
+                                    if (liveRemote == null)
+                                    {
+                                        _store.RemoveRemoteItem(kv.Value.Id);
+                                        _store.RemoveBaseline(mappingKey, kv.Key);
+                                        continue;
+                                    }
+
+                                    bool remoteUnchanged = !string.IsNullOrEmpty(liveRemote.Md5Checksum) &&
+                                        string.Equals(liveRemote.Md5Checksum, baseEntry.Md5, StringComparison.OrdinalIgnoreCase);
+
+                                    if (remoteUnchanged)
+                                    {
+                                        if (await _api.TrashFileAsync(liveRemote.Id, _store, ct).ConfigureAwait(false))
+                                        {
+                                            _store.RemoveBaseline(mappingKey, kv.Key);
+                                            _remoteDeleted++;
+                                            if (!string.IsNullOrEmpty(liveRemote.ParentId) &&
+                                                liveRemote.ParentId != targetFolderId &&
+                                                liveRemote.ParentId != "root")
+                                            {
+                                                trashedParentFolderIds.Add(liveRemote.ParentId);
+                                            }
+                                            Log("INFO", $"Trashed on Google Drive (deleted locally): {kv.Key}");
+                                        }
+                                    }
+                                    else if (_settings.Mode == GDriveSyncMode.TwoWay)
+                                    {
+                                        UpdateProgress($"Restoring {kv.Key}...", 0, indeterminate: true);
+                                        await DownloadAndTrackAsync(liveRemote, destLocal, kv.Key, mappingKey, ct).ConfigureAwait(false);
+                                        Log("INFO", $"Restored remotely modified file (local copy was deleted): {kv.Key}");
+                                    }
+                                    else if (_settings.ConflictPolicy == GDriveConflictStrategy.LocalWins)
+                                    {
+                                        if (await _api.TrashFileAsync(liveRemote.Id, _store, ct).ConfigureAwait(false))
+                                        {
+                                            _store.RemoveBaseline(mappingKey, kv.Key);
+                                            _remoteDeleted++;
+                                            if (!string.IsNullOrEmpty(liveRemote.ParentId) &&
+                                                liveRemote.ParentId != targetFolderId &&
+                                                liveRemote.ParentId != "root")
+                                            {
+                                                trashedParentFolderIds.Add(liveRemote.ParentId);
+                                            }
+                                            Log("INFO", $"Trashed on Google Drive (local delete won): {kv.Key}");
+                                        }
+                                    }
+                                    else
+                                    {
+                                        _conflicts++;
+                                        Log("WARN", $"Skipped remote trash (remote copy was modified after local delete): {kv.Key}");
+                                    }
+                                }
+                                else if (_settings.Mode == GDriveSyncMode.TwoWay)
+                                {
+                                    UpdateProgress($"Downloading {kv.Key}...", 0, indeterminate: true);
+                                    await DownloadAndTrackAsync(kv.Value, destLocal, kv.Key, mappingKey, ct).ConfigureAwait(false);
+                                }
+                            }
+                            else if (_settings.Mode == GDriveSyncMode.TwoWay)
+                            {
+                                // Brand-new remote file not yet in baseline
                                 UpdateProgress($"Downloading {kv.Key}...", 0, indeterminate: true);
-                                await _api.DownloadFileAsync(kv.Value.Id, destLocal, null, ct).ConfigureAwait(false);
-                                _downloaded++;
-                                Log("INFO", $"Downloaded remote file: {kv.Key}");
+                                await DownloadAndTrackAsync(kv.Value, destLocal, kv.Key, mappingKey, ct).ConfigureAwait(false);
                             }
-                            catch (Exception ex)
-                            {
-                                _errors++;
-                                Log("ERROR", $"Download failed for '{kv.Key}': {ex.Message}");
-                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _errors++;
+                            Log("ERROR", $"Remote sync failed for '{kv.Key}': {ex.Message}");
+                        }
+                    }
+
+                    if (trashedParentFolderIds.Count > 0 && allowRemoteDelete)
+                    {
+                        await TrashEmptyRemoteParentsAsync(trashedParentFolderIds, targetFolderId, ct).ConfigureAwait(false);
+                    }
+
+                    // 2c. Prune stale baseline records where neither local nor remote file exists anymore
+                    foreach (var baseKey in baseline.Keys)
+                    {
+                        if (!localSet.Contains(baseKey) && !remoteFiles.ContainsKey(baseKey))
+                        {
+                            _store.RemoveBaseline(mappingKey, baseKey);
                         }
                     }
                 }
 
-                string summary = $"Uploaded {_uploaded:N0} ({FormatBytes(_bytesUploaded)}), In-Sync {_upToDate:N0}, Skipped {_skipped:N0}, Conflicts {_conflicts:N0}, Errors {_errors:N0}";
+                string deletePart = string.Empty;
+                if (_remoteDeleted > 0) deletePart += $", Trashed {_remoteDeleted:N0}";
+                if (_localDeleted > 0) deletePart += $", Recycled {_localDeleted:N0}";
+                string dlPart = _downloaded > 0 ? $", Downloaded {_downloaded:N0}" : string.Empty;
+                string summary = $"Uploaded {_uploaded:N0} ({FormatBytes(_bytesUploaded)}){dlPart}, In-Sync {_upToDate:N0}, Skipped {_skipped:N0}{deletePart}, Conflicts {_conflicts:N0}, Errors {_errors:N0}";
                 _settings.LastSyncUtc = DateTime.UtcNow;
                 _settings.LastSyncSummary = summary;
                 _settings.Save();
@@ -443,8 +571,11 @@ namespace xBackup.GDrive
 
         private async Task ReconcileLocalFileAsync(
             EnumeratedLocalFile lf,
+            string mappingLocalRoot,
             string mappingRemoteRootId,
+            string mappingKey,
             RemoteDriveItem? remoteMatch,
+            SyncBaselineEntry? baseEntry,
             Dictionary<string, string> remoteFolders,
             CancellationToken ct)
         {
@@ -459,6 +590,7 @@ namespace xBackup.GDrive
                     string.Equals(localMd5, remoteMatch.Md5Checksum, StringComparison.OrdinalIgnoreCase))
                 {
                     _upToDate++;
+                    _store.UpsertBaseline(mappingKey, lf.RelativePath, remoteMatch.Id, localMd5, lf.Size, lf.LastWriteTimeUtc.Ticks, remoteMatch.ModifiedUtcTicks);
                     return;
                 }
 
@@ -473,47 +605,100 @@ namespace xBackup.GDrive
                         string.Equals(localMd5, liveRemote.Md5Checksum, StringComparison.OrdinalIgnoreCase))
                     {
                         _upToDate++;
+                        _store.UpsertBaseline(mappingKey, lf.RelativePath, liveRemote.Id, localMd5, lf.Size, lf.LastWriteTimeUtc.Ticks, liveRemote.ModifiedUtcTicks);
                         return;
                     }
 
+                    bool localChanged = baseEntry == null || !string.Equals(localMd5, baseEntry.Md5, StringComparison.OrdinalIgnoreCase);
+                    bool remoteChanged = baseEntry == null || !string.Equals(liveRemote.Md5Checksum, baseEntry.Md5, StringComparison.OrdinalIgnoreCase);
                     bool remoteIsNewer = liveRemote.ModifiedUtc > lf.LastWriteTimeUtc.AddSeconds(3);
-                    if (remoteIsNewer)
-                    {
-                        if (_settings.Mode == GDriveSyncMode.TwoWay)
-                        {
-                            string destLocal = lf.FullPath;
-                            await _api.DownloadFileAsync(liveRemote.Id, destLocal, null, ct).ConfigureAwait(false);
-                            _downloaded++;
-                            Log("INFO", $"Downloaded newer remote copy: {lf.RelativePath}");
-                            return;
-                        }
 
-                        if (_settings.ConflictPolicy == GDriveConflictStrategy.SkipIfRemoteNewer)
+                    if (_settings.Mode == GDriveSyncMode.TwoWay)
+                    {
+                        if ((remoteChanged && !localChanged) || (remoteChanged && localChanged && remoteIsNewer))
                         {
-                            _conflicts++;
-                            Log("WARN", $"Skipped upload (remote copy is newer): {lf.RelativePath}");
+                            await DownloadAndTrackAsync(liveRemote, lf.FullPath, lf.RelativePath, mappingKey, ct).ConfigureAwait(false);
                             return;
                         }
+                    }
+                    else if (remoteIsNewer && _settings.ConflictPolicy == GDriveConflictStrategy.SkipIfRemoteNewer)
+                    {
+                        _conflicts++;
+                        Log("WARN", $"Skipped upload (remote copy is newer): {lf.RelativePath}");
+                        return;
                     }
 
                     // Overwrite remote with local copy
                     string parentIdForUpdate = await EnsureRemoteParentChainAsync(mappingRemoteRootId, lf.RelativePath, remoteFolders, ct).ConfigureAwait(false);
-                    await UploadWithProgressAsync(lf, parentIdForUpdate, liveRemote.Id, ct).ConfigureAwait(false);
+                    await UploadWithProgressAsync(lf, parentIdForUpdate, liveRemote.Id, mappingKey, localMd5, ct).ConfigureAwait(false);
                     return;
                 }
                 else
                 {
-                    // Remote copy was deleted/trashed on Drive -> remove stale index record and upload fresh
+                    // Remote copy was deleted/trashed on Drive -> remove stale index record
                     _store.RemoveRemoteItem(remoteMatch.Id);
                 }
             }
 
-            // New file not present on remote
+            // Missing remotely: check if this file was previously synced and deleted on Google Drive
+            if (baseEntry != null && _settings.Mode == GDriveSyncMode.TwoWay && _settings.DeleteLocalOnRemoteDelete)
+            {
+                string localMd5 = await GoogleDriveApiClient.ComputeLocalMd5Async(
+                    lf.FullPath, lf.Size, lf.LastWriteTimeUtc.Ticks, _store, ct).ConfigureAwait(false);
+
+                if (string.Equals(localMd5, baseEntry.Md5, StringComparison.OrdinalIgnoreCase))
+                {
+                    SuppressWatcherForPath(lf.FullPath);
+                    if (RecycleBinHelper.MoveToRecycleBin(lf.FullPath))
+                    {
+                        CleanupEmptyLocalParents(Path.GetDirectoryName(lf.FullPath), mappingLocalRoot);
+                        _store.RemoveBaseline(mappingKey, lf.RelativePath);
+                        _localDeleted++;
+                        Log("INFO", $"Recycled local file (deleted on Google Drive): {lf.RelativePath}");
+                        return;
+                    }
+
+                    _errors++;
+                    Log("WARN", $"Could not move deleted file to Recycle Bin: {lf.RelativePath}");
+                    return;
+                }
+
+                Log("INFO", $"Re-uploading locally modified file (remote copy was deleted): {lf.RelativePath}");
+            }
+
+            // New file not present on remote (or locally modified after remote delete)
             string parentId = await EnsureRemoteParentChainAsync(mappingRemoteRootId, lf.RelativePath, remoteFolders, ct).ConfigureAwait(false);
-            await UploadWithProgressAsync(lf, parentId, existingFileId: null, ct).ConfigureAwait(false);
+            await UploadWithProgressAsync(lf, parentId, existingFileId: null, mappingKey, knownLocalMd5: null, ct).ConfigureAwait(false);
         }
 
-        private async Task UploadWithProgressAsync(EnumeratedLocalFile lf, string parentFolderId, string? existingFileId, CancellationToken ct)
+        private async Task DownloadAndTrackAsync(
+            RemoteDriveItem remote,
+            string destLocal,
+            string relPath,
+            string mappingKey,
+            CancellationToken ct)
+        {
+            SuppressWatcherForPath(destLocal);
+            await _api.DownloadFileAsync(remote.Id, destLocal, null, ct).ConfigureAwait(false);
+
+            var fi = new FileInfo(destLocal);
+            string md5 = !string.IsNullOrEmpty(remote.Md5Checksum)
+                ? remote.Md5Checksum
+                : await GoogleDriveApiClient.ComputeLocalMd5Async(destLocal, fi.Length, fi.LastWriteTimeUtc.Ticks, _store, ct).ConfigureAwait(false);
+
+            _store.UpsertLocalMd5(destLocal, fi.Length, fi.LastWriteTimeUtc.Ticks, md5);
+            _store.UpsertBaseline(mappingKey, relPath, remote.Id, md5, fi.Length, fi.LastWriteTimeUtc.Ticks, remote.ModifiedUtcTicks);
+            _downloaded++;
+            Log("INFO", $"Downloaded remote file: {relPath}");
+        }
+
+        private async Task UploadWithProgressAsync(
+            EnumeratedLocalFile lf,
+            string parentFolderId,
+            string? existingFileId,
+            string mappingKey,
+            string? knownLocalMd5,
+            CancellationToken ct)
         {
             if (_api.IsReadOnlyApiKey)
             {
@@ -527,13 +712,49 @@ namespace xBackup.GDrive
             });
 
             var uploaded = await _api.UploadFileAsync(lf.FullPath, parentFolderId, existingFileId, _store, progress, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(uploaded.Md5Checksum))
+            string effectiveMd5 = !string.IsNullOrEmpty(uploaded.Md5Checksum)
+                ? uploaded.Md5Checksum
+                : (knownLocalMd5 ?? await GoogleDriveApiClient.ComputeLocalMd5Async(lf.FullPath, lf.Size, lf.LastWriteTimeUtc.Ticks, _store, ct).ConfigureAwait(false));
+
+            if (!string.IsNullOrEmpty(effectiveMd5))
             {
-                _store.UpsertLocalMd5(lf.FullPath, lf.Size, lf.LastWriteTimeUtc.Ticks, uploaded.Md5Checksum);
+                _store.UpsertLocalMd5(lf.FullPath, lf.Size, lf.LastWriteTimeUtc.Ticks, effectiveMd5);
             }
+            _store.UpsertBaseline(mappingKey, lf.RelativePath, uploaded.Id, effectiveMd5, lf.Size, lf.LastWriteTimeUtc.Ticks, uploaded.ModifiedUtcTicks);
             _uploaded++;
             _bytesUploaded += lf.Size;
             Log("INFO", $"{(existingFileId == null ? "Uploaded" : "Updated")}: {lf.RelativePath} ({FormatBytes(lf.Size)})");
+        }
+
+        private async Task TrashEmptyRemoteParentsAsync(HashSet<string> candidateFolderIds, string mappingRootFolderId, CancellationToken ct)
+        {
+            var queue = new Queue<string>(candidateFolderIds);
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+
+            while (queue.Count > 0)
+            {
+                string folderId = queue.Dequeue();
+                if (string.IsNullOrWhiteSpace(folderId) ||
+                    folderId == mappingRootFolderId ||
+                    folderId == "root" ||
+                    !visited.Add(folderId))
+                    continue;
+
+                try
+                {
+                    if (!await _api.IsFolderEmptyLiveAsync(folderId, ct).ConfigureAwait(false))
+                        continue;
+
+                    var info = _store.GetRemoteItemById(folderId);
+                    string? parentId = info?.ParentId;
+                    await _api.TrashFileAsync(folderId, _store, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(parentId) && parentId != mappingRootFolderId && parentId != "root")
+                    {
+                        queue.Enqueue(parentId);
+                    }
+                }
+                catch { }
+            }
         }
 
         private async Task<string> ResolveMappingTargetFolderIdAsync(GDriveFolderMapping mapping, CancellationToken ct)
@@ -602,12 +823,13 @@ namespace xBackup.GDrive
                         var watcher = new FileSystemWatcher(target.RealDirectoryPath)
                         {
                             IncludeSubdirectories = true,
-                            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime
+                            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime
                         };
 
-                        watcher.Created += (_, e) => EnqueueWatchEvent(target, e.FullPath);
-                        watcher.Changed += (_, e) => EnqueueWatchEvent(target, e.FullPath);
-                        watcher.Renamed += (_, e) => EnqueueWatchEvent(target, e.FullPath);
+                        watcher.Created += (_, e) => EnqueueWatchUpsert(target, e.FullPath);
+                        watcher.Changed += (_, e) => EnqueueWatchUpsert(target, e.FullPath);
+                        watcher.Deleted += (_, e) => EnqueueWatchDelete(target, e.FullPath);
+                        watcher.Renamed += (_, e) => EnqueueWatchRename(target, e.OldFullPath, e.FullPath);
                         watcher.EnableRaisingEvents = true;
 
                         _watchers.Add((watcher, target));
@@ -639,16 +861,70 @@ namespace xBackup.GDrive
             _watchers.Clear();
         }
 
-        private void EnqueueWatchEvent(SymlinkWatchTarget target, string fullPath)
+        private static string BuildMappingKey(string localPath, string remoteRootId) =>
+            $"{localPath.Trim().TrimEnd('\\').ToLowerInvariant()}|{remoteRootId}";
+
+        private void SuppressWatcherForPath(string fullPath, int seconds = 5)
+        {
+            _suppressWatcherUntilUtc[fullPath] = DateTime.UtcNow.AddSeconds(seconds);
+        }
+
+        private bool IsWatcherSuppressed(string fullPath)
+        {
+            if (_suppressWatcherUntilUtc.TryGetValue(fullPath, out var until))
+            {
+                if (DateTime.UtcNow <= until)
+                    return true;
+                _suppressWatcherUntilUtc.TryRemove(fullPath, out _);
+            }
+            return false;
+        }
+
+        private void EnqueueWatchUpsert(SymlinkWatchTarget target, string fullPath)
         {
             if (!_isRunning || _isWatcherPaused || !_settings.EnableRealtimeWatcher) return;
+            if (IsWatcherSuppressed(fullPath)) return;
             if (Directory.Exists(fullPath)) return;
 
             string rel = target.TranslateToLogicalRelativePath(fullPath);
             if (string.IsNullOrWhiteSpace(rel)) return;
 
             string key = $"{target.Mapping.LocalPath}|{rel}";
-            _pendingWatchEvents[key] = (target.Mapping, fullPath, rel, DateTime.UtcNow.AddSeconds(2));
+            _pendingWatchEvents[key] = new PendingWatchItem(WatchAction.Upsert, target.Mapping, fullPath, rel, null, DateTime.UtcNow.AddMilliseconds(2500));
+        }
+
+        private void EnqueueWatchDelete(SymlinkWatchTarget target, string fullPath)
+        {
+            if (!_isRunning || _isWatcherPaused || !_settings.EnableRealtimeWatcher) return;
+            if (IsWatcherSuppressed(fullPath)) return;
+
+            string rel = target.TranslateToLogicalRelativePath(fullPath);
+            if (string.IsNullOrWhiteSpace(rel)) return;
+
+            string key = $"{target.Mapping.LocalPath}|{rel}";
+            _pendingWatchEvents[key] = new PendingWatchItem(WatchAction.Delete, target.Mapping, fullPath, rel, null, DateTime.UtcNow.AddMilliseconds(2500));
+        }
+
+        private void EnqueueWatchRename(SymlinkWatchTarget target, string oldFullPath, string newFullPath)
+        {
+            if (!_isRunning || _isWatcherPaused || !_settings.EnableRealtimeWatcher) return;
+            if (IsWatcherSuppressed(newFullPath) || IsWatcherSuppressed(oldFullPath)) return;
+
+            string oldRel = target.TranslateToLogicalRelativePath(oldFullPath);
+            string newRel = target.TranslateToLogicalRelativePath(newFullPath);
+            if (string.IsNullOrWhiteSpace(newRel)) return;
+
+            if (string.IsNullOrWhiteSpace(oldRel))
+            {
+                EnqueueWatchUpsert(target, newFullPath);
+                return;
+            }
+
+            // Clear any queued delete on oldRel if it was actually moved/renamed
+            _pendingWatchEvents.TryRemove($"{target.Mapping.LocalPath}|{oldRel}", out _);
+
+            string key = $"{target.Mapping.LocalPath}|{newRel}";
+            _pendingWatchEvents[key] = new PendingWatchItem(WatchAction.Rename, target.Mapping, newFullPath, newRel, oldRel, DateTime.UtcNow.AddMilliseconds(2500));
         }
 
         private void StartDebounceWorker(CancellationToken ct)
@@ -676,16 +952,151 @@ namespace xBackup.GDrive
                             {
                                 if (ct.IsCancellationRequested || _isOffline) break;
                                 if (!_pendingWatchEvents.TryRemove(k, out var item)) continue;
-                                if (!File.Exists(item.FullPath)) continue;
-
-                                var fi = new FileInfo(item.FullPath);
-                                if (IsFileExcluded(item.RelPath, fi.Length, rules)) continue;
 
                                 try
                                 {
                                     string targetFolderId = await ResolveMappingTargetFolderIdAsync(item.Mapping, ct).ConfigureAwait(false);
+                                    string mappingKey = BuildMappingKey(item.Mapping.LocalPath, targetFolderId);
                                     var (remoteFiles, remoteFolders) = _store.BuildSubtreeIndex(targetFolderId);
+
+                                    if (item.Action == WatchAction.Delete)
+                                    {
+                                        if (File.Exists(item.FullPath) || Directory.Exists(item.FullPath))
+                                            continue;
+                                        if (!_settings.DeleteRemoteOnLocalDelete || _api.IsReadOnlyApiKey)
+                                            continue;
+
+                                        if (remoteFiles.TryGetValue(item.RelPath, out var rf))
+                                        {
+                                            if (!IsFileExcluded(item.RelPath, 0, rules) &&
+                                                await _api.TrashFileAsync(rf.Id, _store, ct).ConfigureAwait(false))
+                                            {
+                                                _store.RemoveBaseline(mappingKey, item.RelPath);
+                                                _remoteDeleted++;
+                                                Log("INFO", $"Trashed on Google Drive (deleted locally): {item.RelPath}");
+                                                if (!string.IsNullOrEmpty(rf.ParentId) && rf.ParentId != targetFolderId && rf.ParentId != "root")
+                                                {
+                                                    await TrashEmptyRemoteParentsAsync([rf.ParentId], targetFolderId, ct).ConfigureAwait(false);
+                                                }
+                                            }
+                                        }
+                                        else if (remoteFolders.TryGetValue(item.RelPath, out var remoteFolderId))
+                                        {
+                                            if (await _api.TrashFileAsync(remoteFolderId, _store, ct).ConfigureAwait(false))
+                                            {
+                                                var childBaselines = _store.GetBaselineEntriesByPrefix(mappingKey, item.RelPath);
+                                                foreach (var cb in childBaselines)
+                                                    _store.RemoveBaseline(mappingKey, cb.RelPath);
+                                                _remoteDeleted++;
+                                                Log("INFO", $"Trashed folder on Google Drive (deleted locally): {item.RelPath}");
+                                            }
+                                        }
+                                        else
+                                        {
+                                            var childBaselines = _store.GetBaselineEntriesByPrefix(mappingKey, item.RelPath);
+                                            foreach (var cb in childBaselines)
+                                            {
+                                                if (remoteFiles.TryGetValue(cb.RelPath, out var childRemote) &&
+                                                    await _api.TrashFileAsync(childRemote.Id, _store, ct).ConfigureAwait(false))
+                                                {
+                                                    _remoteDeleted++;
+                                                }
+                                                _store.RemoveBaseline(mappingKey, cb.RelPath);
+                                            }
+                                        }
+                                        continue;
+                                    }
+
+                                    if (item.Action == WatchAction.Rename)
+                                    {
+                                        if (Directory.Exists(item.FullPath))
+                                        {
+                                            if (!string.IsNullOrEmpty(item.OldRelPath) &&
+                                                !_api.IsReadOnlyApiKey &&
+                                                remoteFolders.TryGetValue(item.OldRelPath, out var oldFolderId))
+                                            {
+                                                string oldParentRel = Path.GetDirectoryName(item.OldRelPath.Replace('/', '\\'))?.Replace('\\', '/') ?? string.Empty;
+                                                string newParentRel = Path.GetDirectoryName(item.RelPath.Replace('/', '\\'))?.Replace('\\', '/') ?? string.Empty;
+                                                string? oldParentId = string.IsNullOrEmpty(oldParentRel) ? targetFolderId : (remoteFolders.TryGetValue(oldParentRel, out var opid) ? opid : null);
+                                                string newParentId = await EnsureRemoteParentChainAsync(targetFolderId, item.RelPath, remoteFolders, ct).ConfigureAwait(false);
+
+                                                await _api.RenameOrMoveFileAsync(
+                                                    oldFolderId,
+                                                    Path.GetFileName(item.FullPath),
+                                                    string.Equals(oldParentRel, newParentRel, StringComparison.OrdinalIgnoreCase) ? null : oldParentId,
+                                                    string.Equals(oldParentRel, newParentRel, StringComparison.OrdinalIgnoreCase) ? null : newParentId,
+                                                    _store,
+                                                    ct).ConfigureAwait(false);
+
+                                                var oldEntries = _store.GetBaselineEntriesByPrefix(mappingKey, item.OldRelPath);
+                                                foreach (var entry in oldEntries)
+                                                {
+                                                    string suffix = entry.RelPath.Length > item.OldRelPath.Length
+                                                        ? entry.RelPath[item.OldRelPath.Length..]
+                                                        : string.Empty;
+                                                    _store.RenameBaseline(mappingKey, entry.RelPath, item.RelPath + suffix);
+                                                }
+
+                                                Log("INFO", $"Renamed folder on Google Drive: {item.OldRelPath} -> {item.RelPath}");
+                                            }
+                                            continue;
+                                        }
+
+                                        if (!File.Exists(item.FullPath)) continue;
+                                        var rfi = new FileInfo(item.FullPath);
+                                        if (IsFileExcluded(item.RelPath, rfi.Length, rules))
+                                        {
+                                            if (_settings.DeleteRemoteOnLocalDelete &&
+                                                !_api.IsReadOnlyApiKey &&
+                                                !string.IsNullOrEmpty(item.OldRelPath) &&
+                                                remoteFiles.TryGetValue(item.OldRelPath, out var oldRemoteExcl))
+                                            {
+                                                if (await _api.TrashFileAsync(oldRemoteExcl.Id, _store, ct).ConfigureAwait(false))
+                                                {
+                                                    _store.RemoveBaseline(mappingKey, item.OldRelPath);
+                                                    _remoteDeleted++;
+                                                    Log("INFO", $"Trashed on Google Drive (renamed to excluded name): {item.OldRelPath}");
+                                                }
+                                            }
+                                            continue;
+                                        }
+
+                                        if (!string.IsNullOrEmpty(item.OldRelPath) &&
+                                            !_api.IsReadOnlyApiKey &&
+                                            remoteFiles.TryGetValue(item.OldRelPath, out var oldRemote))
+                                        {
+                                            string newParentId = await EnsureRemoteParentChainAsync(targetFolderId, item.RelPath, remoteFolders, ct).ConfigureAwait(false);
+                                            var renamedRemote = await _api.RenameOrMoveFileAsync(
+                                                oldRemote.Id,
+                                                Path.GetFileName(item.FullPath),
+                                                oldRemote.ParentId,
+                                                newParentId,
+                                                _store,
+                                                ct).ConfigureAwait(false);
+
+                                            _store.RenameBaseline(mappingKey, item.OldRelPath, item.RelPath, renamedRemote.Id);
+                                            Log("INFO", $"Renamed on Google Drive: {item.OldRelPath} -> {item.RelPath}");
+
+                                            var baseAfterRename = _store.GetBaselineEntry(mappingKey, item.RelPath);
+                                            var rlf = new EnumeratedLocalFile
+                                            {
+                                                FullPath = item.FullPath,
+                                                RelativePath = item.RelPath,
+                                                Size = rfi.Length,
+                                                LastWriteTimeUtc = rfi.LastWriteTimeUtc
+                                            };
+                                            await ReconcileLocalFileAsync(rlf, item.Mapping.LocalPath, targetFolderId, mappingKey, renamedRemote, baseAfterRename, remoteFolders, ct).ConfigureAwait(false);
+                                            continue;
+                                        }
+                                    }
+
+                                    // WatchAction.Upsert (or Rename where old file was not on Drive)
+                                    if (!File.Exists(item.FullPath)) continue;
+                                    var fi = new FileInfo(item.FullPath);
+                                    if (IsFileExcluded(item.RelPath, fi.Length, rules)) continue;
+
                                     remoteFiles.TryGetValue(item.RelPath, out var remoteMatch);
+                                    var baseEntry = _store.GetBaselineEntry(mappingKey, item.RelPath);
 
                                     var lf = new EnumeratedLocalFile
                                     {
@@ -695,7 +1106,7 @@ namespace xBackup.GDrive
                                         LastWriteTimeUtc = fi.LastWriteTimeUtc
                                     };
 
-                                    await ReconcileLocalFileAsync(lf, targetFolderId, remoteMatch, remoteFolders, ct).ConfigureAwait(false);
+                                    await ReconcileLocalFileAsync(lf, item.Mapping.LocalPath, targetFolderId, mappingKey, remoteMatch, baseEntry, remoteFolders, ct).ConfigureAwait(false);
                                 }
                                 catch (OperationCanceledException)
                                 {
@@ -703,8 +1114,8 @@ namespace xBackup.GDrive
                                 }
                                 catch (Exception ex) when (IsTransientNetworkException(ex))
                                 {
-                                    _pendingWatchEvents[k] = (item.Mapping, item.FullPath, item.RelPath, DateTime.UtcNow.AddSeconds(10));
-                                    Log("WARN", $"Real-time file upload queue warning (retrying in 10s): {ex.Message}");
+                                    _pendingWatchEvents[k] = item with { DueUtc = DateTime.UtcNow.AddSeconds(10) };
+                                    Log("WARN", $"Real-time sync queue warning (retrying in 10s): {ex.Message}");
                                     break;
                                 }
                             }
@@ -721,7 +1132,56 @@ namespace xBackup.GDrive
                     }
                     catch (Exception ex)
                     {
-                        Log("WARN", $"Real-time file upload queue warning: {ex.Message}");
+                        Log("WARN", $"Real-time sync queue warning: {ex.Message}");
+                    }
+                }
+            }, ct);
+        }
+
+        private void StartRemotePollWorker(CancellationToken ct)
+        {
+            _remotePollWorkerTask = Task.Run(async () =>
+            {
+                DateTime lastPollUtc = DateTime.UtcNow;
+                while (!ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(15000, ct).ConfigureAwait(false);
+                        int intervalMin = _settings.RemotePollIntervalMinutes;
+                        if (intervalMin <= 0 || _isOffline || !_api.IsConnected || _isWatcherPaused || _isSyncing)
+                            continue;
+
+                        if (DateTime.UtcNow - lastPollUtc < TimeSpan.FromMinutes(intervalMin))
+                            continue;
+
+                        if (!await _syncGate.WaitAsync(0, ct).ConfigureAwait(false))
+                            continue;
+
+                        int deltas = 0;
+                        try
+                        {
+                            lastPollUtc = DateTime.UtcNow;
+                            (deltas, _) = await _api.ApplyDeltaChangesAsync(_store, status: null, ct).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _syncGate.Release();
+                        }
+
+                        if (deltas > 0)
+                        {
+                            Log("INFO", $"Detected {deltas:N0} remote Google Drive change(s) — syncing updates...");
+                            await RunReconcileAsync(forceFullRemoteBootstrap: false, triggerReason: "Remote Drive change detected", skipRemoteDeltaFetch: true).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("WARN", $"Remote Drive change poll warning: {ex.Message}");
                     }
                 }
             }, ct);
@@ -892,6 +1352,8 @@ namespace xBackup.GDrive
         {
             _uploaded = 0;
             _downloaded = 0;
+            _remoteDeleted = 0;
+            _localDeleted = 0;
             _upToDate = 0;
             _skipped = 0;
             _conflicts = 0;
@@ -912,6 +1374,7 @@ namespace xBackup.GDrive
             string stateLabel = _isOffline ? "Offline"
                 : _isSyncing ? "Syncing..."
                 : !_api.IsConnected ? "Not Connected"
+                : IsWatcherActive && _settings.RemotePollIntervalMinutes > 0 ? "Mirror • Watching"
                 : IsWatcherActive ? "Watching • Scan-Once"
                 : "Connected • Idle";
 
@@ -930,6 +1393,8 @@ namespace xBackup.GDrive
                 IndexedRemoteCount = _store.GetRemoteItemCount(),
                 UploadedCount = _uploaded,
                 DownloadedCount = _downloaded,
+                RemoteDeletedCount = _remoteDeleted,
+                LocalDeletedCount = _localDeleted,
                 UpToDateCount = _upToDate,
                 SkippedCount = _skipped,
                 ConflictSkippedCount = _conflicts,
@@ -940,6 +1405,70 @@ namespace xBackup.GDrive
                 LastSyncUtc = _settings.LastSyncUtc,
                 LastSyncSummary = _settings.LastSyncSummary
             };
+        }
+
+        private static void CleanupEmptyLocalParents(string? dir, string stopRoot)
+        {
+            try
+            {
+                string normStop = stopRoot.TrimEnd('\\');
+                while (!string.IsNullOrEmpty(dir))
+                {
+                    if (string.Equals(dir.TrimEnd('\\'), normStop, StringComparison.OrdinalIgnoreCase))
+                        break;
+                    if (!Directory.Exists(dir)) break;
+                    if (Directory.EnumerateFileSystemEntries(dir).Any()) break;
+                    Directory.Delete(dir, false);
+                    dir = Path.GetDirectoryName(dir);
+                }
+            }
+            catch { }
+        }
+
+        private static class RecycleBinHelper
+        {
+            private const uint FO_DELETE = 0x0003;
+            private const ushort FOF_SILENT = 0x0004;
+            private const ushort FOF_NOCONFIRMATION = 0x0010;
+            private const ushort FOF_ALLOWUNDO = 0x0040;
+            private const ushort FOF_NOERRORUI = 0x0400;
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            private struct SHFILEOPSTRUCTW
+            {
+                public IntPtr hwnd;
+                public uint wFunc;
+                [MarshalAs(UnmanagedType.LPWStr)]
+                public string pFrom;
+                [MarshalAs(UnmanagedType.LPWStr)]
+                public string? pTo;
+                public ushort fFlags;
+                [MarshalAs(UnmanagedType.Bool)]
+                public bool fAnyOperationsAborted;
+                public IntPtr hNameMappings;
+                [MarshalAs(UnmanagedType.LPWStr)]
+                public string? lpszProgressTitle;
+            }
+
+            [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+            private static extern int SHFileOperationW(ref SHFILEOPSTRUCTW FileOp);
+
+            public static bool MoveToRecycleBin(string path)
+            {
+                string clean = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+                if (!File.Exists(clean) && !Directory.Exists(clean))
+                    return true;
+
+                var op = new SHFILEOPSTRUCTW
+                {
+                    wFunc = FO_DELETE,
+                    pFrom = clean + "\0\0",
+                    fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+                };
+
+                int res = SHFileOperationW(ref op);
+                return res == 0 && !op.fAnyOperationsAborted && !File.Exists(clean) && !Directory.Exists(clean);
+            }
         }
 
         private void EmitSnapshot() => OnStatusChanged?.Invoke(GetSnapshot());

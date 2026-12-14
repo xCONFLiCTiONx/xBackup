@@ -2497,11 +2497,14 @@ namespace xBackup
             TxtGDriveCredJson.Text = _gdriveSettings.CredentialsJsonPath;
             TxtGDriveApiKey.Text = _gdriveSettings.ApiKey;
             TxtGDriveMaxFileMb.Text = _gdriveSettings.MaxFileSizeMb.ToString();
+            TxtGDrivePollMin.Text = Math.Max(0, _gdriveSettings.RemotePollIntervalMinutes).ToString();
             TxtGDriveExclFolders.Text = _gdriveSettings.ExcludeFolderNames;
             TxtGDriveExclExts.Text = _gdriveSettings.ExcludeExtensions;
             ChkGDriveFollowSymlinks.IsChecked = _gdriveSettings.FollowSymlinks;
             ChkGDriveWatcher.IsChecked = _gdriveSettings.EnableRealtimeWatcher;
             ChkGDriveSkipRemoteNewer.IsChecked = _gdriveSettings.ConflictPolicy == GDriveConflictStrategy.SkipIfRemoteNewer;
+            ChkGDriveDeleteRemote.IsChecked = _gdriveSettings.DeleteRemoteOnLocalDelete;
+            ChkGDriveDeleteLocal.IsChecked = _gdriveSettings.DeleteLocalOnRemoteDelete;
 
             string rootName = string.IsNullOrWhiteSpace(_gdriveSettings.DefaultRemoteRootName)
                 ? "My Drive"
@@ -2537,6 +2540,9 @@ namespace xBackup
             if (int.TryParse(TxtGDriveMaxFileMb.Text.Trim(), out int maxMb) && maxMb >= 0)
                 _gdriveSettings.MaxFileSizeMb = maxMb;
 
+            if (int.TryParse(TxtGDrivePollMin.Text.Trim(), out int pollMin) && pollMin >= 0)
+                _gdriveSettings.RemotePollIntervalMinutes = Math.Clamp(pollMin, 0, 1440);
+
             _gdriveSettings.ExcludeFolderNames = TxtGDriveExclFolders.Text.Trim();
             _gdriveSettings.ExcludeExtensions = TxtGDriveExclExts.Text.Trim();
             _gdriveSettings.FollowSymlinks = ChkGDriveFollowSymlinks.IsChecked == true;
@@ -2544,6 +2550,8 @@ namespace xBackup
             _gdriveSettings.ConflictPolicy = ChkGDriveSkipRemoteNewer.IsChecked == true
                 ? GDriveConflictStrategy.SkipIfRemoteNewer
                 : GDriveConflictStrategy.LocalWins;
+            _gdriveSettings.DeleteRemoteOnLocalDelete = ChkGDriveDeleteRemote.IsChecked == true;
+            _gdriveSettings.DeleteLocalOnRemoteDelete = ChkGDriveDeleteLocal.IsChecked == true;
 
             if (CboGDriveMode.SelectedItem is ComboBoxItem modeItem &&
                 Enum.TryParse<GDriveSyncMode>(modeItem.Tag?.ToString(), true, out var parsedMode))

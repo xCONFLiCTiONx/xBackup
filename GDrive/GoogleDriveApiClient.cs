@@ -477,6 +477,71 @@ namespace xBackup.GDrive
             return remoteItem;
         }
 
+        public async Task<bool> TrashFileAsync(
+            string fileId,
+            GDriveIndexStore store,
+            CancellationToken ct = default)
+        {
+            EnsureConnected();
+            if (string.IsNullOrWhiteSpace(fileId)) return false;
+
+            try
+            {
+                var req = _service!.Files.Update(new DriveFile { Trashed = true }, fileId);
+                req.Fields = "id, trashed";
+                await req.ExecuteAsync(ct).ConfigureAwait(false);
+                store.RemoveRemoteItem(fileId);
+                return true;
+            }
+            catch (GoogleApiException ex) when ((int)ex.HttpStatusCode == 404)
+            {
+                store.RemoveRemoteItem(fileId);
+                return true;
+            }
+        }
+
+        public async Task<RemoteDriveItem> RenameOrMoveFileAsync(
+            string fileId,
+            string newName,
+            string? oldParentId,
+            string? newParentId,
+            GDriveIndexStore store,
+            CancellationToken ct = default)
+        {
+            EnsureConnected();
+            var meta = new DriveFile { Name = newName };
+            var req = _service!.Files.Update(meta, fileId);
+            if (!string.IsNullOrWhiteSpace(newParentId) &&
+                !string.Equals(oldParentId, newParentId, StringComparison.Ordinal))
+            {
+                req.AddParents = newParentId;
+                if (!string.IsNullOrWhiteSpace(oldParentId))
+                    req.RemoveParents = oldParentId;
+            }
+            req.Fields = "id, name, mimeType, size, md5Checksum, modifiedTime, parents, trashed";
+
+            var updated = await req.ExecuteAsync(ct).ConfigureAwait(false);
+            var item = ToRemoteItem(updated);
+            if (string.IsNullOrWhiteSpace(item.ParentId) && !string.IsNullOrWhiteSpace(newParentId))
+                item.ParentId = newParentId;
+            store.UpsertRemoteItem(item);
+            return item;
+        }
+
+        public async Task<bool> IsFolderEmptyLiveAsync(string folderId, CancellationToken ct = default)
+        {
+            EnsureConnected();
+            if (string.IsNullOrWhiteSpace(folderId) || folderId == "root") return false;
+
+            var req = _service!.Files.List();
+            req.Q = $"'{EscapeQueryLiteral(folderId)}' in parents and trashed = false";
+            req.Spaces = "drive";
+            req.PageSize = 1;
+            req.Fields = "files(id)";
+            var resp = await req.ExecuteAsync(ct).ConfigureAwait(false);
+            return resp.Files == null || resp.Files.Count == 0;
+        }
+
         public async Task DownloadFileAsync(
             string fileId,
             string destinationLocalPath,

@@ -634,26 +634,34 @@
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="150"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="Sync Mode" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                                     <ComboBox x:Name="CboGDriveMode">
                                         <ComboBoxItem Tag="UploadOnly" Content="Upload-Only (Safe Offsite Backup — Never Deletes/Downloads)" IsSelected="True"/>
-                                        <ComboBoxItem Tag="TwoWay" Content="Two-Way Sync (Upload + Download)"/>
+                                        <ComboBoxItem Tag="TwoWay" Content="Two-Way Mirror (Like Google Drive Desktop — Syncs Edits &amp; Deletes)"/>
                                     </ComboBox>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Text="Max File Size (MB, 0=Unlim)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                                     <TextBox x:Name="TxtGDriveMaxFileMb" Text="100" HorizontalContentAlignment="Center"/>
                                 </StackPanel>
+                                <StackPanel Grid.Column="4">
+                                    <TextBlock Text="Remote Poll (min, 0=Off)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtGDrivePollMin" Text="0" HorizontalContentAlignment="Center"/>
+                                </StackPanel>
                             </Grid>
 
                             <WrapPanel Margin="0,0,0,10">
                                 <CheckBox x:Name="ChkGDriveFollowSymlinks" Content="Follow Junctions &amp; Symlinks" IsChecked="True" Margin="0,0,20,6"/>
-                                <CheckBox x:Name="ChkGDriveWatcher" Content="Real-Time Local File Watcher (No Remote Polling)" IsChecked="True" Margin="0,0,20,6"/>
-                                <CheckBox x:Name="ChkGDriveSkipRemoteNewer" Content="Do not overwrite if remote file is newer" IsChecked="True" Margin="0,0,0,6"/>
+                                <CheckBox x:Name="ChkGDriveWatcher" Content="Real-Time Local File Watcher" IsChecked="True" Margin="0,0,20,6"/>
+                                <CheckBox x:Name="ChkGDriveSkipRemoteNewer" Content="Do not overwrite if remote file is newer" IsChecked="True" Margin="0,0,20,6"/>
+                                <CheckBox x:Name="ChkGDriveDeleteRemote" Content="Trash remote file when deleted locally" IsChecked="False" Margin="0,0,20,6"/>
+                                <CheckBox x:Name="ChkGDriveDeleteLocal" Content="Recycle local file when deleted on Drive" IsChecked="False" Margin="0,0,0,6"/>
                             </WrapPanel>
 
                             <Grid Margin="0,0,0,12">

@@ -21,6 +21,18 @@ namespace xBackup.GDrive
         public DateTime ModifiedUtc => ModifiedUtcTicks > 0 ? new DateTime(ModifiedUtcTicks, DateTimeKind.Utc) : DateTime.MinValue;
     }
 
+    public sealed class SyncBaselineEntry
+    {
+        public string MappingKey { get; set; } = string.Empty;
+        public string RelPath { get; set; } = string.Empty;
+        public string RemoteId { get; set; } = string.Empty;
+        public string Md5 { get; set; } = string.Empty;
+        public long Size { get; set; }
+        public long LocalMtimeUtcTicks { get; set; }
+        public long RemoteMtimeUtcTicks { get; set; }
+        public long SyncedUtcTicks { get; set; }
+    }
+
     /// <summary>
     /// Persistent SQLite index for Google Drive remote metadata, Change API page tokens,
     /// and local file MD5 hash caching to eliminate redundant remote scans and uploads.
@@ -75,7 +87,21 @@ CREATE TABLE IF NOT EXISTS local_hash_cache (
     size              INTEGER NOT NULL,
     mtime_utc         INTEGER NOT NULL,
     md5               TEXT NOT NULL
-);";
+);
+
+CREATE TABLE IF NOT EXISTS sync_baseline (
+    mapping_key       TEXT NOT NULL,
+    rel_path          TEXT NOT NULL,
+    remote_id         TEXT NOT NULL,
+    md5               TEXT NOT NULL,
+    size              INTEGER NOT NULL,
+    local_mtime_utc   INTEGER NOT NULL,
+    remote_mtime_utc  INTEGER NOT NULL,
+    synced_utc        INTEGER NOT NULL,
+    PRIMARY KEY (mapping_key, rel_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_baseline_mapping ON sync_baseline(mapping_key);";
                 cmd.ExecuteNonQuery();
             }
         }
@@ -456,11 +482,178 @@ ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_utc = excluded.mtime
                 using var tx = _conn.BeginTransaction();
                 using var cmd = _conn.CreateCommand();
                 cmd.Transaction = tx;
-                cmd.CommandText = "DELETE FROM remote_items; DELETE FROM meta; DELETE FROM local_hash_cache;";
+                cmd.CommandText = "DELETE FROM remote_items; DELETE FROM meta; DELETE FROM local_hash_cache; DELETE FROM sync_baseline;";
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
         }
+
+        private static string NormalizeRelPath(string relPath) =>
+            relPath.Replace('\\', '/').Trim('/').ToLowerInvariant();
+
+        public Dictionary<string, SyncBaselineEntry> GetBaselineForMapping(string mappingKey)
+        {
+            var dict = new Dictionary<string, SyncBaselineEntry>(StringComparer.OrdinalIgnoreCase);
+            lock (_lock)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = @"
+SELECT mapping_key, rel_path, remote_id, md5, size, local_mtime_utc, remote_mtime_utc, synced_utc
+FROM sync_baseline
+WHERE mapping_key = $mk;";
+                cmd.Parameters.AddWithValue("$mk", mappingKey);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var entry = ReadBaseline(r);
+                    dict[entry.RelPath] = entry;
+                }
+            }
+            return dict;
+        }
+
+        public SyncBaselineEntry? GetBaselineEntry(string mappingKey, string relPath)
+        {
+            string norm = NormalizeRelPath(relPath);
+            lock (_lock)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = @"
+SELECT mapping_key, rel_path, remote_id, md5, size, local_mtime_utc, remote_mtime_utc, synced_utc
+FROM sync_baseline
+WHERE mapping_key = $mk AND rel_path = $rp
+LIMIT 1;";
+                cmd.Parameters.AddWithValue("$mk", mappingKey);
+                cmd.Parameters.AddWithValue("$rp", norm);
+                using var r = cmd.ExecuteReader();
+                return r.Read() ? ReadBaseline(r) : null;
+            }
+        }
+
+        public List<SyncBaselineEntry> GetBaselineEntriesByPrefix(string mappingKey, string relDirPrefix)
+        {
+            string normPrefix = NormalizeRelPath(relDirPrefix);
+            var list = new List<SyncBaselineEntry>();
+            if (string.IsNullOrEmpty(normPrefix)) return list;
+
+            lock (_lock)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = @"
+SELECT mapping_key, rel_path, remote_id, md5, size, local_mtime_utc, remote_mtime_utc, synced_utc
+FROM sync_baseline
+WHERE mapping_key = $mk AND (rel_path = $exact OR rel_path LIKE $likePrefix ESCAPE '\');";
+                string escaped = normPrefix.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                cmd.Parameters.AddWithValue("$mk", mappingKey);
+                cmd.Parameters.AddWithValue("$exact", normPrefix);
+                cmd.Parameters.AddWithValue("$likePrefix", escaped + "/%");
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    list.Add(ReadBaseline(r));
+                }
+            }
+            return list;
+        }
+
+        public void UpsertBaseline(
+            string mappingKey,
+            string relPath,
+            string remoteId,
+            string md5,
+            long size,
+            long localMtimeUtcTicks,
+            long remoteMtimeUtcTicks)
+        {
+            string norm = NormalizeRelPath(relPath);
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lock (_lock)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = @"
+INSERT INTO sync_baseline(mapping_key, rel_path, remote_id, md5, size, local_mtime_utc, remote_mtime_utc, synced_utc)
+VALUES($mk, $rp, $rid, $md5, $sz, $lm, $rm, $su)
+ON CONFLICT(mapping_key, rel_path) DO UPDATE SET
+    remote_id = excluded.remote_id,
+    md5 = excluded.md5,
+    size = excluded.size,
+    local_mtime_utc = excluded.local_mtime_utc,
+    remote_mtime_utc = excluded.remote_mtime_utc,
+    synced_utc = excluded.synced_utc;";
+                cmd.Parameters.AddWithValue("$mk", mappingKey);
+                cmd.Parameters.AddWithValue("$rp", norm);
+                cmd.Parameters.AddWithValue("$rid", remoteId);
+                cmd.Parameters.AddWithValue("$md5", md5.ToLowerInvariant());
+                cmd.Parameters.AddWithValue("$sz", size);
+                cmd.Parameters.AddWithValue("$lm", localMtimeUtcTicks);
+                cmd.Parameters.AddWithValue("$rm", remoteMtimeUtcTicks);
+                cmd.Parameters.AddWithValue("$su", nowTicks);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        public void RemoveBaseline(string mappingKey, string relPath)
+        {
+            string norm = NormalizeRelPath(relPath);
+            lock (_lock)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "DELETE FROM sync_baseline WHERE mapping_key = $mk AND rel_path = $rp;";
+                cmd.Parameters.AddWithValue("$mk", mappingKey);
+                cmd.Parameters.AddWithValue("$rp", norm);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        public void RenameBaseline(string mappingKey, string oldRelPath, string newRelPath, string? newRemoteId = null)
+        {
+            string normOld = NormalizeRelPath(oldRelPath);
+            string normNew = NormalizeRelPath(newRelPath);
+            if (string.IsNullOrEmpty(normOld) || string.IsNullOrEmpty(normNew)) return;
+            if (string.Equals(normOld, normNew, StringComparison.Ordinal)) return;
+
+            lock (_lock)
+            {
+                using var tx = _conn.BeginTransaction();
+                using (var del = _conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM sync_baseline WHERE mapping_key = $mk AND rel_path = $newRp;";
+                    del.Parameters.AddWithValue("$mk", mappingKey);
+                    del.Parameters.AddWithValue("$newRp", normNew);
+                    del.ExecuteNonQuery();
+                }
+
+                using (var upd = _conn.CreateCommand())
+                {
+                    upd.Transaction = tx;
+                    upd.CommandText = string.IsNullOrEmpty(newRemoteId)
+                        ? "UPDATE sync_baseline SET rel_path = $newRp, synced_utc = $su WHERE mapping_key = $mk AND rel_path = $oldRp;"
+                        : "UPDATE sync_baseline SET rel_path = $newRp, remote_id = $rid, synced_utc = $su WHERE mapping_key = $mk AND rel_path = $oldRp;";
+                    upd.Parameters.AddWithValue("$mk", mappingKey);
+                    upd.Parameters.AddWithValue("$oldRp", normOld);
+                    upd.Parameters.AddWithValue("$newRp", normNew);
+                    upd.Parameters.AddWithValue("$su", DateTime.UtcNow.Ticks);
+                    if (!string.IsNullOrEmpty(newRemoteId))
+                        upd.Parameters.AddWithValue("$rid", newRemoteId);
+                    upd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+        }
+
+        private static SyncBaselineEntry ReadBaseline(SqliteDataReader r) => new()
+        {
+            MappingKey = r.GetString(0),
+            RelPath = r.GetString(1),
+            RemoteId = r.GetString(2),
+            Md5 = r.GetString(3),
+            Size = r.GetInt64(4),
+            LocalMtimeUtcTicks = r.GetInt64(5),
+            RemoteMtimeUtcTicks = r.GetInt64(6),
+            SyncedUtcTicks = r.GetInt64(7)
+        };
 
         private static void UpsertMetaInternal(SqliteTransaction tx, string key, string value)
         {

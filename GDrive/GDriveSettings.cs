@@ -170,6 +170,11 @@ namespace xBackup.GDrive
         public bool DeleteLocalOnRemoteDelete { get; set; } = false;
 
         /// <summary>
+        /// Periodic lightweight Google Drive Changes API poll interval in minutes (0 = manual/startup only).
+        /// </summary>
+        public int RemotePollIntervalMinutes { get; set; } = 0;
+
+        /// <summary>
         /// Slow Wi-Fi protection: files larger than this limit (MB) are skipped. 0 = unlimited.
         /// </summary>
         public int MaxFileSizeMb { get; set; } = 100;
