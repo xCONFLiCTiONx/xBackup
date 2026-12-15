@@ -1,4 +1,10 @@
-# xBackup — Agent Instructions
+﻿# Global Gemini Instructions
+
+Load and follow my complete private global instructions:
+
+@%USERPROFILE%/.gemini/GEMINI.md
+
+# xBackup â€” Agent Instructions
 
 ## Project overview
 - xBackup is a Windows WPF application targeting `.NET 8.0-windows`.
@@ -20,3 +26,4 @@
 - Keep local backup and restore paths usable if Google Drive is disconnected or rate-limited.
 - Validate build and tests after C# or XAML changes. Do not claim a code change is verified unless it has actually been built and tested.
 - Update README.md when user-visible features, setup requirements, permissions, or data handling change.
+
