@@ -16,6 +16,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Data.Sqlite;
 using xBackup.GDrive;
@@ -73,6 +74,7 @@ namespace xBackup
         private bool _isCleanupDone = false;
         private bool _isForceExit = false;
         private bool _isInitializing = true;
+        private bool _backgroundServicesInitialized = false;
         private readonly bool _isSilentMode = false;
 
         private H.NotifyIcon.TaskbarIcon? _notifyIcon;
@@ -334,7 +336,7 @@ namespace xBackup
         {
             try
             {
-                if (Visibility == Visibility.Visible && (WindowState == WindowState.Normal || WindowState == WindowState.Maximized))
+                if (IsVisible && (WindowState == WindowState.Normal || WindowState == WindowState.Maximized))
                 {
                     _lastNonMinimizedState = WindowState;
                 }
@@ -483,9 +485,25 @@ namespace xBackup
             ItemsScopes.ItemsSource = scopes;
         }
 
+        public void InitializeHidden()
+        {
+            ShowInTaskbar = false;
+            Visibility = Visibility.Hidden;
+            new WindowInteropHelper(this).EnsureHandle();
+            EnsureTrayAndBackgroundServicesInitialized();
+        }
+
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             DwmThemeHelper.ClampToWorkArea(this);
+            EnsureTrayAndBackgroundServicesInitialized();
+        }
+
+        private void EnsureTrayAndBackgroundServicesInitialized()
+        {
+            if (_backgroundServicesInitialized) return;
+            _backgroundServicesInitialized = true;
+
             try
             {
                 _notifyIcon = (H.NotifyIcon.TaskbarIcon)FindResource("NotifyIcon");
@@ -511,7 +529,7 @@ namespace xBackup
                 };
                 _apiQuotaRefreshTimer.Tick += (_, _) =>
                 {
-                    if (Visibility == Visibility.Visible && _gdriveEngine != null)
+                    if (IsVisible && _gdriveEngine != null)
                     {
                         UpdateApiQuotaUi(_gdriveEngine.ApiClient.QuotaTracker.GetSnapshot());
                     }
@@ -626,6 +644,13 @@ namespace xBackup
             }
 
             e.Cancel = true;
+            await PerformForceShutdownAsync();
+        }
+
+        private async Task PerformForceShutdownAsync()
+        {
+            if (_isCleanupDone || _isClosingInProgress) return;
+            _isForceExit = true;
             _isClosingInProgress = true;
             AppLogger.Info("APP", $"MainWindow_Closing started (silent={_isSilentMode}, forceExit={_isForceExit}).");
 
@@ -654,7 +679,7 @@ namespace xBackup
                 catch { }
             });
 
-            if (Visibility == Visibility.Visible)
+            if (IsVisible)
             {
                 TxtStatus.Text = "Shutting down...";
                 StatusDot.Fill = AccentBrightBrush;
@@ -710,15 +735,23 @@ namespace xBackup
             if (_isClosingInProgress || _isCleanupDone) return;
             bool restoreMaximized = _lastNonMinimizedState == WindowState.Maximized;
             ShowInTaskbar = true;
-            Show();
             if (restoreMaximized)
             {
                 WindowState = WindowState.Maximized;
             }
-            else
+            else if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+            Show();
+            if (!restoreMaximized)
             {
                 WindowState = WindowState.Normal;
                 DwmThemeHelper.ClampToWorkArea(this);
+            }
+            if (_gdriveEngine != null)
+            {
+                UpdateApiQuotaUi(_gdriveEngine.ApiClient.QuotaTracker.GetSnapshot());
             }
             Activate();
         }
@@ -741,7 +774,7 @@ namespace xBackup
             ExecuteSilentScheduledBackup(stayInTrayAfter: true);
         }
 
-        private void MenuExit_Click(object sender, RoutedEventArgs e)
+        private async void MenuExit_Click(object sender, RoutedEventArgs e)
         {
             if (_isProcessing || _isVerifying)
             {
@@ -754,8 +787,7 @@ namespace xBackup
                     MessageBoxImage.Warning);
                 if (res != MessageBoxResult.Yes) return;
             }
-            _isForceExit = true;
-            Close();
+            await PerformForceShutdownAsync();
         }
 
         // =========================================================================
@@ -828,8 +860,7 @@ namespace xBackup
             await Task.Delay(500);
             if (!stayInTrayAfter)
             {
-                _isForceExit = true;
-                Close();
+                await PerformForceShutdownAsync();
             }
             else
             {

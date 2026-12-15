@@ -123,11 +123,7 @@ namespace xBackup
             }
             else
             {
-                mainWindow.ShowInTaskbar = false;
-                mainWindow.Visibility = Visibility.Hidden;
-                mainWindow.Show();
-                mainWindow.Hide();
-                mainWindow.ShowInTaskbar = true;
+                mainWindow.InitializeHidden();
 
                 if (silentMode)
                 {

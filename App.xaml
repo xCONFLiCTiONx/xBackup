@@ -1,6 +1,7 @@
 <Application x:Class="xBackup.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <!-- Antigravity Dark Gray + Cloudflare Orange Design System (exact match to xPrivacyGuard) -->
         <Color x:Key="BackgroundColor">#121214</Color>
