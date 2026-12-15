@@ -69,7 +69,7 @@
                 <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="2,14,2,0">
                     <StackPanel>
                         <TextBlock x:Name="DrawerHomeMountText" Text="Home-PC: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="DrawerXServerMountText" Text="Server: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="DrawerServerMountText" Text="Server: Unmounted" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="DrawerGDriveStatusText" Text="GDrive: Initializing..." FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="Administrator • System Tray Active" FontSize="9.5" Foreground="{StaticResource Accent}" Margin="0,5,0,0"/>
                     </StackPanel>
@@ -95,7 +95,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavXServer" Style="{StaticResource NavButtonStyle}" Checked="Nav_Checked" Tag="XServer">
+                    <RadioButton x:Name="NavServer" Style="{StaticResource NavButtonStyle}" Checked="Nav_Checked" Tag="Server">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Path Data="M2,4 H22 V10 H2 V4 Z M4,6 V8 H6 V6 H4 Z M2,14 H22 V20 H2 V14 Z M4,16 V18 H6 V16 H4 Z"
                                   Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
@@ -204,17 +204,17 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="SERVER BACKUP" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
-                                        <TextBlock x:Name="TxtDashXServerTitle" Text="Not configured" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="TxtDashServerTitle" Text="Not configured" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,0"/>
                                     </StackPanel>
-                                    <Border x:Name="BadgeXServerMount" Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
-                                        <TextBlock x:Name="TxtXServerMountBadge" Text="Unmounted" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
+                                    <Border x:Name="BadgeServerMount" Grid.Column="1" Background="{StaticResource SurfaceRaised}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="999" Padding="10,4" VerticalAlignment="Top">
+                                        <TextBlock x:Name="TxtServerMountBadge" Text="Unmounted" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource MutedText}"/>
                                     </Border>
                                 </Grid>
-                                <TextBlock x:Name="TxtDashXServerStatus" Text="Last backup: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
+                                <TextBlock x:Name="TxtDashServerStatus" Text="Last backup: Never run" FontSize="11.5" Foreground="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12"/>
                                 <WrapPanel>
-                                    <Button x:Name="BtnDashRunXServer" Content="Backup Server" Style="{StaticResource AccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,8,6"/>
-                                    <Button x:Name="BtnDashMountXServer" Content="Mount Drive" Click="BtnToggleXServerMount_Click" Margin="0,0,8,6"/>
-                                    <Button x:Name="BtnDashTestXServer" Content="Test SSH" Click="BtnTestXServer_Click" Margin="0,0,0,6"/>
+                                    <Button x:Name="BtnDashRunServer" Content="Backup Server" Style="{StaticResource AccentButtonStyle}" Click="BtnRunServer_Click" Margin="0,0,8,6"/>
+                                    <Button x:Name="BtnDashMountServer" Content="Mount Drive" Click="BtnToggleServerMount_Click" Margin="0,0,8,6"/>
+                                    <Button x:Name="BtnDashTestServer" Content="Test SSH" Click="BtnTestServer_Click" Margin="0,0,0,6"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -421,7 +421,7 @@
             </ScrollViewer>
 
             <!-- TAB 3: SERVER BACKUP -->
-            <ScrollViewer x:Name="XServerView" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer x:Name="ServerView" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <!-- SSH Target Card -->
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
@@ -435,7 +435,7 @@
                                     <TextBlock Text="Server SSH Connection &amp; Backup Policy" FontSize="14" FontWeight="SemiBold"/>
                                     <TextBlock Text="Pulls only new or modified files over SSH into a clean VHDX mirror container." FontSize="11.5" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <Button x:Name="BtnTestXServer" Grid.Column="1" Content="Test SSH Connection" Style="{StaticResource AccentButtonStyle}" Click="BtnTestXServer_Click"/>
+                                <Button x:Name="BtnTestServer" Grid.Column="1" Content="Test SSH Connection" Style="{StaticResource AccentButtonStyle}" Click="BtnTestServer_Click"/>
                             </Grid>
 
                             <Grid Margin="0,0,0,12">
@@ -448,21 +448,21 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="Server Host / IP" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                                    <TextBox x:Name="TxtXServerHost" Text=""/>
+                                    <TextBox x:Name="TxtServerHost" Text=""/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Text="SSH Username" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                                    <TextBox x:Name="TxtXServerUser" Text=""/>
+                                    <TextBox x:Name="TxtServerUser" Text=""/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="4">
                                     <TextBlock Text="Port" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                                    <TextBox x:Name="TxtXServerPort" Text="22" HorizontalContentAlignment="Center"/>
+                                    <TextBox x:Name="TxtServerPort" Text="22" HorizontalContentAlignment="Center"/>
                                 </StackPanel>
                             </Grid>
 
                             <WrapPanel>
-                                <CheckBox x:Name="ChkXServerEnabled" Content="Include Server Backup in daily midnight scheduled task" IsChecked="True" Margin="0,0,22,6"/>
-                                <CheckBox x:Name="ChkXServerMirror" Content="Mirror deletions (keep exact server mirror)" IsChecked="True" Margin="0,0,0,6"/>
+                                <CheckBox x:Name="ChkServerEnabled" Content="Include Server Backup in daily midnight scheduled task" IsChecked="True" Margin="0,0,22,6"/>
+                                <CheckBox x:Name="ChkServerMirror" Content="Mirror deletions (keep exact server mirror)" IsChecked="True" Margin="0,0,0,6"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
@@ -471,14 +471,14 @@
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="Server VHDX Storage Container" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
-                            <TextBlock Text="Destination Folder Root Path (stores xServerBackup.vhdx)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Destination Folder Root Path (stores ServerBackup.vhdx)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="TxtXServerDestRoot" Text=""/>
-                                <Button x:Name="BtnBrowseXServerDest" Grid.Column="1" Content="..." Width="38" Margin="8,0,0,0" Click="BtnBrowseXServerDest_Click"/>
+                                <TextBox x:Name="TxtServerDestRoot" Text=""/>
+                                <Button x:Name="BtnBrowseServerDest" Grid.Column="1" Content="..." Width="38" Margin="8,0,0,0" Click="BtnBrowseServerDest_Click"/>
                             </Grid>
 
                             <Grid>
@@ -490,7 +490,7 @@
 
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="Mount Drive Letter" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                                    <ComboBox x:Name="CboXServerDriveLetter" HorizontalAlignment="Left" Width="80">
+                                    <ComboBox x:Name="CboServerDriveLetter" HorizontalAlignment="Left" Width="80">
                                         <ComboBoxItem Content="Z"/>
                                         <ComboBoxItem Content="Y" IsSelected="True"/>
                                         <ComboBoxItem Content="X"/>
@@ -507,9 +507,9 @@
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Text="Dynamic VHDX Capacity (GB)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBox x:Name="TxtXServerContainerSizeGb" Text="100" Width="80" HorizontalContentAlignment="Center" MaxLength="6"/>
+                                        <TextBox x:Name="TxtServerContainerSizeGb" Text="100" Width="80" HorizontalContentAlignment="Center" MaxLength="6"/>
                                         <TextBlock Text="GB" Foreground="{StaticResource MutedText}" VerticalAlignment="Center" Margin="8,0,12,0" FontSize="12"/>
-                                        <Button x:Name="BtnResizeXServerVhdx" Content="Grow Container" Click="BtnResizeXServerVhdx_Click"/>
+                                        <Button x:Name="BtnResizeServerVhdx" Content="Grow Container" Click="BtnResizeServerVhdx_Click"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
@@ -520,15 +520,15 @@
                     <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16">
                         <StackPanel>
                             <TextBlock Text="Included Linux Paths (one per line)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                            <TextBox x:Name="TxtXServerIncludes" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,10"/>
+                            <TextBox x:Name="TxtServerIncludes" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,10"/>
 
                             <TextBlock Text="Excluded Patterns / Paths (one per line)" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                            <TextBox x:Name="TxtXServerExcludes" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,12"/>
+                            <TextBox x:Name="TxtServerExcludes" AcceptsReturn="True" Height="82" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,12"/>
 
                             <WrapPanel>
-                                <Button x:Name="BtnRunXServer" Content="Run Server Backup Now" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnRunXServer_Click" Margin="0,0,10,6"/>
-                                <Button x:Name="BtnToggleXServerMount" Content="Mount Server Drive" Click="BtnToggleXServerMount_Click" Margin="0,0,10,6"/>
-                                <Button x:Name="BtnSaveXServerSettings" Content="Save Server Settings" Style="{StaticResource AccentButtonStyle}" Click="BtnSaveXServerSettings_Click" Margin="0,0,0,6"/>
+                                <Button x:Name="BtnRunServer" Content="Run Server Backup Now" Style="{StaticResource SolidAccentButtonStyle}" Click="BtnRunServer_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="BtnToggleServerMount" Content="Mount Server Drive" Click="BtnToggleServerMount_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="BtnSaveServerSettings" Content="Save Server Settings" Style="{StaticResource AccentButtonStyle}" Click="BtnSaveServerSettings_Click" Margin="0,0,0,6"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>

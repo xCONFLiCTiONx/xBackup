@@ -55,7 +55,7 @@ namespace xBackup
         private string _destinationRoot = string.Empty;
         private IntegrityCheckCycle _integrityCheckCycle = IntegrityCheckCycle.Disabled;
         private LocalChangeDetectionMode _changeDetectionMode = LocalChangeDetectionMode.FastMetadata;
-        private XServerSettings _xServerSettings = new();
+        private ServerSettings _serverSettings = new();
         private GDriveSettings _gdriveSettings = new();
         private GDriveSyncEngine? _gdriveEngine;
         private readonly ObservableCollection<GDriveFolderMapping> _gdriveMappings = [];
@@ -65,9 +65,9 @@ namespace xBackup
         private bool _isProcessing = false;
         private bool _isVerifying = false;
         private bool _isVhdxMountedManual = false;
-        private bool _isXServerVhdxMountedManual = false;
+        private bool _isServerVhdxMountedManual = false;
         private string _homeDetectedFs = string.Empty;
-        private string _xServerDetectedFs = string.Empty;
+        private string _serverDetectedFs = string.Empty;
         private System.Windows.Threading.DispatcherTimer? _apiQuotaRefreshTimer;
         private bool _isClosingInProgress = false;
         private bool _isCleanupDone = false;
@@ -134,13 +134,13 @@ namespace xBackup
 
             LoadWindowPlacementSettings();
             GlobalExclusions.Load();
-            _xServerSettings = XServerSettings.Load();
+            _serverSettings = ServerSettings.Load();
             _gdriveSettings = GDriveSettings.Load();
             _gdriveEngine = new GDriveSyncEngine(_gdriveSettings);
             _gdriveEngine.OnLog += (lvl, msg) => AppendLog($"[GDrive] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush);
             _gdriveEngine.OnStatusChanged += OnGDriveStatusChanged;
 
-            PopulateXServerFields();
+            PopulateServerFields();
             PopulateGDriveFields();
             RefreshBackupScopesDisplay();
             UpdateDashboardSummary();
@@ -184,7 +184,7 @@ namespace xBackup
 
             DashboardView.Visibility = tag == "Dashboard" ? Visibility.Visible : Visibility.Collapsed;
             HomePcView.Visibility = tag == "HomePc" ? Visibility.Visible : Visibility.Collapsed;
-            XServerView.Visibility = tag == "XServer" ? Visibility.Visible : Visibility.Collapsed;
+            ServerView.Visibility = tag == "Server" ? Visibility.Visible : Visibility.Collapsed;
             GDriveView.Visibility = tag == "GDrive" ? Visibility.Visible : Visibility.Collapsed;
             LogsView.Visibility = tag == "Logs" ? Visibility.Visible : Visibility.Collapsed;
             SettingsView.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
@@ -199,7 +199,7 @@ namespace xBackup
                     PageTitleText.Text = "Home-PC Backup";
                     PageSubtitleText.Text = "Local drive scopes, VHDX container (ReFS/NTFS), restore, and integrity checks";
                     break;
-                case "XServer":
+                case "Server":
                     PageTitleText.Text = "Server Backup";
                     PageSubtitleText.Text = "Daily SSH delta mirror onto a dedicated VHDX container";
                     break;
@@ -404,43 +404,43 @@ namespace xBackup
             return val;
         }
 
-        private void PopulateXServerFields()
+        private void PopulateServerFields()
         {
-            TxtXServerHost.Text = _xServerSettings.Host;
-            TxtXServerUser.Text = _xServerSettings.Username;
-            TxtXServerPort.Text = _xServerSettings.SshPort.ToString();
-            TxtXServerDestRoot.Text = _xServerSettings.DestinationRoot;
-            TxtXServerContainerSizeGb.Text = _xServerSettings.ContainerSizeGb.ToString();
-            ChkXServerEnabled.IsChecked = _xServerSettings.Enabled;
-            ChkXServerMirror.IsChecked = _xServerSettings.MirrorDeletions;
-            SelectComboBoxLetter(CboXServerDriveLetter, _xServerSettings.MountDriveLetter);
-            TxtXServerIncludes.Text = string.Join(Environment.NewLine, _xServerSettings.IncludePaths);
-            TxtXServerExcludes.Text = string.Join(Environment.NewLine, _xServerSettings.ExcludePatterns);
+            TxtServerHost.Text = _serverSettings.Host;
+            TxtServerUser.Text = _serverSettings.Username;
+            TxtServerPort.Text = _serverSettings.SshPort.ToString();
+            TxtServerDestRoot.Text = _serverSettings.DestinationRoot;
+            TxtServerContainerSizeGb.Text = _serverSettings.ContainerSizeGb.ToString();
+            ChkServerEnabled.IsChecked = _serverSettings.Enabled;
+            ChkServerMirror.IsChecked = _serverSettings.MirrorDeletions;
+            SelectComboBoxLetter(CboServerDriveLetter, _serverSettings.MountDriveLetter);
+            TxtServerIncludes.Text = string.Join(Environment.NewLine, _serverSettings.IncludePaths);
+            TxtServerExcludes.Text = string.Join(Environment.NewLine, _serverSettings.ExcludePatterns);
         }
 
-        private void SyncXServerFieldsToSettings()
+        private void SyncServerFieldsToSettings()
         {
-            _xServerSettings.Host = TxtXServerHost.Text.Trim();
-            _xServerSettings.Username = TxtXServerUser.Text.Trim();
-            if (int.TryParse(TxtXServerPort.Text.Trim(), out int port) && port > 0 && port <= 65535)
-                _xServerSettings.SshPort = port;
-            _xServerSettings.DestinationRoot = TxtXServerDestRoot.Text.Trim();
-            if (int.TryParse(TxtXServerContainerSizeGb.Text.Trim(), out int gb) && gb >= 10 && gb <= 64000)
-                _xServerSettings.ContainerSizeGb = gb;
-            _xServerSettings.MountDriveLetter = GetSelectedDriveLetter(CboXServerDriveLetter, "Y");
-            _xServerSettings.Enabled = ChkXServerEnabled.IsChecked == true;
-            _xServerSettings.MirrorDeletions = ChkXServerMirror.IsChecked == true;
-            _xServerSettings.IncludePaths = TxtXServerIncludes.Text
+            _serverSettings.Host = TxtServerHost.Text.Trim();
+            _serverSettings.Username = TxtServerUser.Text.Trim();
+            if (int.TryParse(TxtServerPort.Text.Trim(), out int port) && port > 0 && port <= 65535)
+                _serverSettings.SshPort = port;
+            _serverSettings.DestinationRoot = TxtServerDestRoot.Text.Trim();
+            if (int.TryParse(TxtServerContainerSizeGb.Text.Trim(), out int gb) && gb >= 10 && gb <= 64000)
+                _serverSettings.ContainerSizeGb = gb;
+            _serverSettings.MountDriveLetter = GetSelectedDriveLetter(CboServerDriveLetter, "Y");
+            _serverSettings.Enabled = ChkServerEnabled.IsChecked == true;
+            _serverSettings.MirrorDeletions = ChkServerMirror.IsChecked == true;
+            _serverSettings.IncludePaths = TxtServerIncludes.Text
                 .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
                 .Select(s => s.Trim())
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .ToList();
-            _xServerSettings.ExcludePatterns = TxtXServerExcludes.Text
+            _serverSettings.ExcludePatterns = TxtServerExcludes.Text
                 .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
                 .Select(s => s.Trim())
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .ToList();
-            _xServerSettings.Save();
+            _serverSettings.Save();
             UpdateDashboardSummary();
         }
 
@@ -449,15 +449,15 @@ namespace xBackup
             Dispatcher.Invoke(() =>
             {
                 TxtDashHomePath.Text = Path.Combine(TxtDestRoot.Text.Trim(), "BackupDev.vhdx");
-                TxtDashXServerTitle.Text = $"{_xServerSettings.Username}@{_xServerSettings.Host}";
-                if (_xServerSettings.LastBackupUtc.HasValue)
+                TxtDashServerTitle.Text = $"{_serverSettings.Username}@{_serverSettings.Host}";
+                if (_serverSettings.LastBackupUtc.HasValue)
                 {
-                    var local = _xServerSettings.LastBackupUtc.Value.ToLocalTime();
-                    TxtDashXServerStatus.Text = $"Last backup: {local:g} • {_xServerSettings.LastFilesUpdated:N0} updated, {_xServerSettings.LastFilesUnchanged:N0} unchanged";
+                    var local = _serverSettings.LastBackupUtc.Value.ToLocalTime();
+                    TxtDashServerStatus.Text = $"Last backup: {local:g} • {_serverSettings.LastFilesUpdated:N0} updated, {_serverSettings.LastFilesUnchanged:N0} unchanged";
                 }
                 else
                 {
-                    TxtDashXServerStatus.Text = $"Last backup: {_xServerSettings.LastStatus} • Target: {_xServerSettings.VhdxFullPath}";
+                    TxtDashServerStatus.Text = $"Last backup: {_serverSettings.LastStatus} • Target: {_serverSettings.VhdxFullPath}";
                 }
             });
         }
@@ -523,28 +523,28 @@ namespace xBackup
         private void RefreshAllMountStatuses()
         {
             string homeVhdx = Path.Combine(Dispatcher.Invoke(() => TxtDestRoot.Text.Trim()), "BackupDev.vhdx");
-            string xServerVhdx = _xServerSettings.VhdxFullPath;
+            string serverVhdx = _serverSettings.VhdxFullPath;
 
             if (File.Exists(homeVhdx))
             {
                 int sizeGb = VhdxManager.GetVhdxVirtualSizeGb(homeVhdx);
                 if (sizeGb > 0) Dispatcher.Invoke(() => TxtContainerSizeGb.Text = sizeGb.ToString());
             }
-            if (File.Exists(xServerVhdx))
+            if (File.Exists(serverVhdx))
             {
-                int sizeGb = VhdxManager.GetVhdxVirtualSizeGb(xServerVhdx);
-                if (sizeGb > 0) Dispatcher.Invoke(() => TxtXServerContainerSizeGb.Text = sizeGb.ToString());
+                int sizeGb = VhdxManager.GetVhdxVirtualSizeGb(serverVhdx);
+                if (sizeGb > 0) Dispatcher.Invoke(() => TxtServerContainerSizeGb.Text = sizeGb.ToString());
             }
 
             string homeStatus = VhdxManager.CheckVhdxMountStatus(homeVhdx);
-            string xServerStatus = VhdxManager.CheckVhdxMountStatus(xServerVhdx);
+            string serverStatus = VhdxManager.CheckVhdxMountStatus(serverVhdx);
             string? homeFs = (homeStatus != "NotMounted" && homeStatus != "Mounted") ? VhdxManager.GetVolumeFileSystem(homeStatus) : null;
-            string? xServerFs = (xServerStatus != "NotMounted" && xServerStatus != "Mounted") ? VhdxManager.GetVolumeFileSystem(xServerStatus) : null;
+            string? serverFs = (serverStatus != "NotMounted" && serverStatus != "Mounted") ? VhdxManager.GetVolumeFileSystem(serverStatus) : null;
 
             Dispatcher.Invoke(() =>
             {
                 UpdateHomeMountUi(homeStatus, homeFs);
-                UpdateXServerMountUi(xServerStatus, xServerFs);
+                UpdateServerMountUi(serverStatus, serverFs);
             });
         }
 
@@ -563,9 +563,9 @@ namespace xBackup
             {
                 TxtFsBadge.Text = _homeDetectedFs;
             }
-            else if (!string.IsNullOrWhiteSpace(_xServerDetectedFs) && !string.Equals(_xServerDetectedFs, "Unknown", StringComparison.OrdinalIgnoreCase))
+            else if (!string.IsNullOrWhiteSpace(_serverDetectedFs) && !string.Equals(_serverDetectedFs, "Unknown", StringComparison.OrdinalIgnoreCase))
             {
-                TxtFsBadge.Text = _xServerDetectedFs;
+                TxtFsBadge.Text = _serverDetectedFs;
             }
             else
             {
@@ -588,18 +588,18 @@ namespace xBackup
             UpdateGlobalFsBadge();
         }
 
-        private void UpdateXServerMountUi(string status, string? detectedFs = null)
+        private void UpdateServerMountUi(string status, string? detectedFs = null)
         {
             bool mounted = status != "NotMounted";
-            _isXServerVhdxMountedManual = mounted;
-            _xServerDetectedFs = mounted && !string.IsNullOrWhiteSpace(detectedFs) ? detectedFs : string.Empty;
+            _isServerVhdxMountedManual = mounted;
+            _serverDetectedFs = mounted && !string.IsNullOrWhiteSpace(detectedFs) ? detectedFs : string.Empty;
             string label = FormatMountBadgeLabel(status, detectedFs);
-            TxtXServerMountBadge.Text = label;
-            TxtXServerMountBadge.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
-            DrawerXServerMountText.Text = $"Server: {label}";
-            DrawerXServerMountText.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
-            BtnDashMountXServer.Content = mounted ? "Eject Drive" : "Mount Drive";
-            BtnToggleXServerMount.Content = mounted ? "Eject Server Drive" : "Mount Server Drive";
+            TxtServerMountBadge.Text = label;
+            TxtServerMountBadge.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
+            DrawerServerMountText.Text = $"Server: {label}";
+            DrawerServerMountText.Foreground = mounted ? SuccessBrushColor : MutedBrushColor;
+            BtnDashMountServer.Content = mounted ? "Eject Drive" : "Mount Drive";
+            BtnToggleServerMount.Content = mounted ? "Eject Server Drive" : "Mount Server Drive";
             UpdateGlobalFsBadge();
         }
 
@@ -677,7 +677,7 @@ namespace xBackup
             }
 
             SaveWindowPlacementSettings();
-            SyncXServerFieldsToSettings();
+            SyncServerFieldsToSettings();
             SyncGDriveFieldsToSettings();
 
             await Task.Run(ForceVerifyAllDismounted);
@@ -697,12 +697,12 @@ namespace xBackup
         {
             string homeDest = Dispatcher.Invoke(() => string.IsNullOrWhiteSpace(TxtDestRoot.Text) ? _destinationRoot : TxtDestRoot.Text.Trim());
             string homeVhdx = Path.Combine(homeDest, "BackupDev.vhdx");
-            string xServerVhdx = _xServerSettings.VhdxFullPath;
+            string serverVhdx = _serverSettings.VhdxFullPath;
 
             bool homeOk = VhdxManager.DismountVhdxVerified(homeVhdx, "Home-PC", null);
-            bool xServerOk = VhdxManager.DismountVhdxVerified(xServerVhdx, "xServer", null);
+            bool serverOk = VhdxManager.DismountVhdxVerified(serverVhdx, "Server", null);
 
-            AppLogger.Info("DISMOUNT", $"Pre-exit verification complete: Home-PC unmounted={homeOk}, xServer unmounted={xServerOk}.");
+            AppLogger.Info("DISMOUNT", $"Pre-exit verification complete: Home-PC unmounted={homeOk}, Server unmounted={serverOk}.");
         }
 
         public void RestoreFromTray()
@@ -759,7 +759,7 @@ namespace xBackup
         }
 
         // =========================================================================
-        // SILENT SCHEDULED EXECUTION (HOME-PC + XSERVER + VERIFIED DISMOUNT)
+        // SILENT SCHEDULED EXECUTION (HOME-PC + SERVER + VERIFIED DISMOUNT)
         // =========================================================================
         public async void ExecuteSilentScheduledBackup(bool stayInTrayAfter = false)
         {
@@ -771,7 +771,7 @@ namespace xBackup
 
             _cts = new CancellationTokenSource();
 
-            // Single KeepAwakeSession covers the ENTIRE silent run: Home-PC + xServer + all dismounts!
+            // Single KeepAwakeSession covers the ENTIRE silent run: Home-PC + Server + all dismounts!
             using (var keepAwake = new KeepAwakeSession("Scheduled Midnight Backup"))
             {
                 try
@@ -785,17 +785,17 @@ namespace xBackup
                     bool homeUnmounted = await Task.Run(() => VhdxManager.DismountVhdxVerified(homeVhdx, "Home-PC", null));
                     AppLogger.Info("SCHEDULE", $"Phase 1/2 finished. Home-PC VHDX verified unmounted={homeUnmounted}.");
 
-                    // 2. xServer incremental ReFS clone
-                    if (_xServerSettings.Enabled && !_cts.IsCancellationRequested)
+                    // 2. Server incremental ReFS clone
+                    if (_serverSettings.Enabled && !_cts.IsCancellationRequested)
                     {
                         AppLogger.Info("SCHEDULE", "Phase 2/2: Starting Server Backup...");
-                        var engine = new XServerBackupEngine();
+                        var engine = new ServerBackupEngine();
                         var xRes = await Task.Run(() => engine.RunIncrementalClone(
-                            _xServerSettings,
+                            _serverSettings,
                             forceDismountOnFinish: true,
                             _cts.Token,
                             log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
-                            progress: OnXServerProgress));
+                            progress: OnServerProgress));
                         AppLogger.Info("SCHEDULE", $"Phase 2/2 finished. Success={xRes.Success}, Summary='{xRes.Summary}', Server VHDX verified unmounted={xRes.VhdxVerifiedUnmounted}.");
                     }
                     else
@@ -838,14 +838,14 @@ namespace xBackup
         }
 
         // =========================================================================
-        // UI BUTTON HANDLERS — COMBINED, HOME-PC, XSERVER
+        // UI BUTTON HANDLERS — COMBINED, HOME-PC, SERVER
         // =========================================================================
         private async void BtnRunAll_Click(object sender, RoutedEventArgs e)
         {
             if (_isProcessing || _isVerifying) return;
 
             _destinationRoot = TxtDestRoot.Text.Trim();
-            SyncXServerFieldsToSettings();
+            SyncServerFieldsToSettings();
             SetUiState(processing: true, statusLabel: "Running All");
             RtbLog.Document.Blocks.Clear();
             PrgBar.Value = 0;
@@ -858,16 +858,16 @@ namespace xBackup
                 AppendLog("Starting full backup cycle (Home-PC + Server Backup)...", AccentBrightBrush);
                 await Task.Run(() => RunBackupEngine(_destinationRoot, _cts.Token, checkpoint: null, forceDismountOnFinish: false));
 
-                if (_xServerSettings.Enabled && !_cts.IsCancellationRequested)
+                if (_serverSettings.Enabled && !_cts.IsCancellationRequested)
                 {
                     AppendLog("Starting Server Backup...", AccentBrightBrush);
-                    var engine = new XServerBackupEngine();
+                    var engine = new ServerBackupEngine();
                     await Task.Run(() => engine.RunIncrementalClone(
-                        _xServerSettings,
+                        _serverSettings,
                         forceDismountOnFinish: false,
                         _cts.Token,
                         log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
-                        progress: OnXServerProgress));
+                        progress: OnServerProgress));
                 }
             }
             catch (OperationCanceledException)
@@ -926,11 +926,11 @@ namespace xBackup
             }
         }
 
-        private async void BtnRunXServer_Click(object sender, RoutedEventArgs e)
+        private async void BtnRunServer_Click(object sender, RoutedEventArgs e)
         {
             if (_isProcessing || _isVerifying) return;
 
-            SyncXServerFieldsToSettings();
+            SyncServerFieldsToSettings();
             SetUiState(processing: true, statusLabel: "Server Backup");
             PrgBar.Value = 0;
             PrgBar.Maximum = 100;
@@ -938,13 +938,13 @@ namespace xBackup
 
             try
             {
-                var engine = new XServerBackupEngine();
+                var engine = new ServerBackupEngine();
                 var res = await Task.Run(() => engine.RunIncrementalClone(
-                    _xServerSettings,
+                    _serverSettings,
                     forceDismountOnFinish: false,
                     _cts.Token,
                     log: (lvl, msg) => AppendLog($"[Server] {msg}", lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : DefaultTextBrush),
-                    progress: OnXServerProgress));
+                    progress: OnServerProgress));
 
                 AppendLog(res.Success ? $"Server Backup complete: {res.Summary}" : $"Server Backup ended: {res.Summary}",
                     res.Success ? SuccessBrushColor : DangerBrushColor);
@@ -963,7 +963,7 @@ namespace xBackup
             }
         }
 
-        private void OnXServerProgress(XServerBackupProgress p)
+        private void OnServerProgress(ServerBackupProgress p)
         {
             Dispatcher.Invoke(() =>
             {
@@ -975,76 +975,77 @@ namespace xBackup
                 LblBackedUp.Text = p.Updated.ToString("N0");
                 LblUpToDate.Text = p.Unchanged.ToString("N0");
                 LblLocked.Text = p.Errors.ToString("N0");
-                LblSavings.Text = XServerBackupEngine.FormatBytes(p.BytesTransferred);
+                LblSavings.Text = ServerBackupEngine.FormatBytes(p.BytesTransferred);
             });
         }
 
-        private async void BtnTestXServer_Click(object sender, RoutedEventArgs e)
+        private async void BtnTestServer_Click(object sender, RoutedEventArgs e)
         {
-            SyncXServerFieldsToSettings();
-            BtnTestXServer.IsEnabled = false;
-            BtnDashTestXServer.IsEnabled = false;
+            SyncServerFieldsToSettings();
+            BtnTestServer.IsEnabled = false;
+            BtnDashTestServer.IsEnabled = false;
             PrgWaiting.Visibility = Visibility.Visible;
-            TxtProgressDetails.Text = $"Testing SSH to {_xServerSettings.Username}@{_xServerSettings.Host}...";
+            TxtProgressDetails.Text = $"Testing SSH to {_serverSettings.Username}@{_serverSettings.Host}...";
             try
             {
-                var (ok, msg) = await Task.Run(() => XServerBackupEngine.TestConnection(_xServerSettings));
-                AppendLog($"[xServer SSH] {msg}", ok ? SuccessBrushColor : DangerBrushColor);
+                var (ok, msg) = await Task.Run(() => ServerBackupEngine.TestConnection(_serverSettings));
+                AppendLog($"[Server SSH] {msg}", ok ? SuccessBrushColor : DangerBrushColor);
                 DarkMessageBox.Show(msg, ok ? "SSH Connected" : "SSH Connection Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
             }
             finally
             {
-                BtnTestXServer.IsEnabled = true;
-                BtnDashTestXServer.IsEnabled = true;
+                BtnTestServer.IsEnabled = true;
+                BtnDashTestServer.IsEnabled = true;
                 PrgWaiting.Visibility = Visibility.Collapsed;
                 TxtProgressDetails.Text = "Ready";
             }
         }
 
-        private void BtnSaveXServerSettings_Click(object sender, RoutedEventArgs e)
+        private void BtnSaveServerSettings_Click(object sender, RoutedEventArgs e)
         {
-            SyncXServerFieldsToSettings();
+            SyncServerFieldsToSettings();
             AppendLog("Server Backup settings saved.", SuccessBrushColor);
             DarkMessageBox.Show("Server Backup settings have been saved.", "Settings Saved", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        private void BtnBrowseXServerDest_Click(object sender, RoutedEventArgs e)
+        private void BtnBrowseServerDest_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog
             {
                 Title = "Select Server Backup ReFS Container Folder",
-                InitialDirectory = Directory.Exists(TxtXServerDestRoot.Text) ? TxtXServerDestRoot.Text : Environment.GetFolderPath(Environment.SpecialFolder.MyComputer)
+                InitialDirectory = Directory.Exists(TxtServerDestRoot.Text) ? TxtServerDestRoot.Text : Environment.GetFolderPath(Environment.SpecialFolder.MyComputer)
             };
             if (dialog.ShowDialog() == true)
             {
-                TxtXServerDestRoot.Text = dialog.FolderName;
-                SyncXServerFieldsToSettings();
+                TxtServerDestRoot.Text = dialog.FolderName;
+                SyncServerFieldsToSettings();
             }
         }
 
-        private async void BtnToggleXServerMount_Click(object sender, RoutedEventArgs e)
+        private async void BtnToggleServerMount_Click(object sender, RoutedEventArgs e)
         {
             if (_isProcessing || _isVerifying) return;
-            SyncXServerFieldsToSettings();
-            string vhdxPath = _xServerSettings.VhdxFullPath;
+            SyncServerFieldsToSettings();
+            string vhdxPath = _serverSettings.VhdxFullPath;
 
-            BtnToggleXServerMount.IsEnabled = false;
-            BtnDashMountXServer.IsEnabled = false;
+            BtnToggleServerMount.IsEnabled = false;
+            BtnDashMountServer.IsEnabled = false;
             PrgWaiting.Visibility = Visibility.Visible;
 
             try
             {
-                if (!_isXServerVhdxMountedManual)
+                if (!_isServerVhdxMountedManual)
                 {
                     if (!File.Exists(vhdxPath))
                     {
-                        AppendLog($"Creating Server Backup VHDX container ({_xServerSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
-                        string createdFs = await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, _xServerSettings.ContainerSizeGb, _xServerSettings.MountDriveLetter, "xServerReFS"));
+                        AppendLog($"Creating Server Backup VHDX container ({_serverSettings.ContainerSizeGb} GB dynamic)...", AccentBrightBrush);
+                        string volLabel = string.IsNullOrWhiteSpace(_serverSettings.VolumeLabel) ? "ServerReFS" : _serverSettings.VolumeLabel;
+                        string createdFs = await Task.Run(() => VhdxManager.EnsureVhdxExists(vhdxPath, _serverSettings.ContainerSizeGb, _serverSettings.MountDriveLetter, volLabel));
                         AppendLog($"Server Backup container created ({createdFs}).", SuccessBrushColor);
                     }
-                    string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, _xServerSettings.MountDriveLetter));
+                    string letter = await Task.Run(() => VhdxManager.MountVhdxAndGetLetter(vhdxPath, _serverSettings.MountDriveLetter));
                     string mountedFs = await Task.Run(() => VhdxManager.GetVolumeFileSystem(letter));
-                    UpdateXServerMountUi(letter, mountedFs);
+                    UpdateServerMountUi(letter, mountedFs);
                     AppendLog($"Server Backup {mountedFs} container mounted at {letter}", SuccessBrushColor);
                     Process.Start("explorer.exe", letter);
                 }
@@ -1052,7 +1053,7 @@ namespace xBackup
                 {
                     AppendLog("Dismounting Server Backup VHDX container...", AccentBrightBrush);
                     bool ok = await Task.Run(() => VhdxManager.DismountVhdxVerified(vhdxPath, "Server Backup", null));
-                    UpdateXServerMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath));
+                    UpdateServerMountUi(ok ? "NotMounted" : VhdxManager.CheckVhdxMountStatus(vhdxPath));
                     AppendLog(ok ? "Server Backup VHDX container verified unmounted." : "Warning: Server Backup container may still be attached.", ok ? SuccessBrushColor : DangerBrushColor);
                 }
             }
@@ -1063,17 +1064,17 @@ namespace xBackup
             }
             finally
             {
-                BtnToggleXServerMount.IsEnabled = true;
-                BtnDashMountXServer.IsEnabled = true;
+                BtnToggleServerMount.IsEnabled = true;
+                BtnDashMountServer.IsEnabled = true;
                 PrgWaiting.Visibility = Visibility.Collapsed;
             }
         }
 
-        private async void BtnResizeXServerVhdx_Click(object sender, RoutedEventArgs e)
+        private async void BtnResizeServerVhdx_Click(object sender, RoutedEventArgs e)
         {
             if (_isProcessing || _isVerifying) return;
-            SyncXServerFieldsToSettings();
-            await ResizeContainerInternal(_xServerSettings.VhdxFullPath, _xServerSettings.ContainerSizeGb, "xServer", _xServerSettings.MountDriveLetter, TxtXServerContainerSizeGb);
+            SyncServerFieldsToSettings();
+            await ResizeContainerInternal(_serverSettings.VhdxFullPath, _serverSettings.ContainerSizeGb, "Server", _serverSettings.MountDriveLetter, TxtServerContainerSizeGb);
         }
 
         private void BtnStop_Click(object sender, RoutedEventArgs e)
@@ -1434,16 +1435,16 @@ namespace xBackup
                 _isProcessing = processing;
                 BtnRunAll.IsEnabled = !processing;
                 BtnBackup.IsEnabled = !processing;
-                BtnRunXServer.IsEnabled = !processing;
-                BtnDashRunXServer.IsEnabled = !processing;
+                BtnRunServer.IsEnabled = !processing;
+                BtnDashRunServer.IsEnabled = !processing;
                 BtnRestore.IsEnabled = !processing;
                 BtnVerify.IsEnabled = !processing;
                 BtnToggleMount.IsEnabled = !processing;
                 BtnHomeMountAlt.IsEnabled = !processing;
-                BtnToggleXServerMount.IsEnabled = !processing;
-                BtnDashMountXServer.IsEnabled = !processing;
+                BtnToggleServerMount.IsEnabled = !processing;
+                BtnDashMountServer.IsEnabled = !processing;
                 BtnResizeVhdx.IsEnabled = !processing;
-                BtnResizeXServerVhdx.IsEnabled = !processing;
+                BtnResizeServerVhdx.IsEnabled = !processing;
                 BtnStop.IsEnabled = processing;
                 PrgWaiting.Visibility = processing ? Visibility.Visible : Visibility.Collapsed;
                 TxtStatus.Text = processing ? (statusLabel ?? "Active") : "Ready";
@@ -2219,7 +2220,7 @@ namespace xBackup
             return GlobalExclusions.IsCustomExcluded(lower) || GlobalExclusions.IsDefaultExcluded(fullPath, isDirectory);
         }
 
-        private static string FormatBytes(long bytes) => XServerBackupEngine.FormatBytes(bytes);
+        private static string FormatBytes(long bytes) => ServerBackupEngine.FormatBytes(bytes);
 
         private void TxtProgressDetails_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {

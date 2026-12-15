@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 
 namespace xBackup
 {
-    public class XServerBackupProgress
+    public class ServerBackupProgress
     {
         public string Stage { get; set; } = string.Empty;
         public string CurrentItem { get; set; } = string.Empty;
@@ -25,7 +25,7 @@ namespace xBackup
         public double Percent { get; set; }
     }
 
-    public class XServerBackupResult
+    public class ServerBackupResult
     {
         public bool Success { get; set; }
         public string Summary { get; set; } = string.Empty;
@@ -39,7 +39,7 @@ namespace xBackup
         public bool VhdxVerifiedUnmounted { get; set; }
     }
 
-    public sealed class XServerBackupEngine
+    public sealed class ServerBackupEngine
     {
         private sealed class ManifestEntry
         {
@@ -62,7 +62,7 @@ namespace xBackup
             "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         };
 
-        public static (bool ok, string message) TestConnection(XServerSettings settings)
+        public static (bool ok, string message) TestConnection(ServerSettings settings)
         {
             try
             {
@@ -86,21 +86,21 @@ namespace xBackup
             }
         }
 
-        public XServerBackupResult RunIncrementalClone(
-            XServerSettings settings,
+        public ServerBackupResult RunIncrementalClone(
+            ServerSettings settings,
             bool forceDismountOnFinish,
             CancellationToken ct,
             Action<string, string>? log = null,
-            Action<XServerBackupProgress>? progress = null)
+            Action<ServerBackupProgress>? progress = null)
         {
             var sw = Stopwatch.StartNew();
-            var result = new XServerBackupResult();
+            var result = new ServerBackupResult();
             var errorDetails = new List<string>();
-            var prog = new XServerBackupProgress();
+            var prog = new ServerBackupProgress();
 
             void Log(string level, string msg)
             {
-                AppLogger.Write(level, "XSERVER", msg);
+                AppLogger.Write(level, "SERVER", msg);
                 log?.Invoke(level, msg);
             }
 
@@ -141,7 +141,8 @@ namespace xBackup
                 {
                     Log("INFO", $"Creating Server VHDX container ({settings.ContainerSizeGb} GB dynamic)...");
                     ReportProgress("Container", "Creating VHDX container...", 5);
-                    string createdFs = VhdxManager.EnsureVhdxExists(vhdxPath, settings.ContainerSizeGb, settings.MountDriveLetter, "xServerReFS");
+                    string volLabel = string.IsNullOrWhiteSpace(settings.VolumeLabel) ? "ServerReFS" : settings.VolumeLabel;
+                    string createdFs = VhdxManager.EnsureVhdxExists(vhdxPath, settings.ContainerSizeGb, settings.MountDriveLetter, volLabel);
                     Log("INFO", $"Server VHDX container created successfully ({createdFs}).");
                 }
 
@@ -157,18 +158,20 @@ namespace xBackup
                 Thread.Sleep(1500);
                 ct.ThrowIfCancellationRequested();
 
-                string cloneRoot = Path.Combine(mountedDrive + "\\", "xServerClone");
+                string cloneFolder = string.IsNullOrWhiteSpace(settings.CloneFolderName) ? "ServerClone" : settings.CloneFolderName;
+                string manifestName = string.IsNullOrWhiteSpace(settings.ManifestFileName) ? "ServerManifest.json" : settings.ManifestFileName;
+                string cloneRoot = Path.Combine(mountedDrive + "\\", cloneFolder);
                 string metadataDir = Path.Combine(cloneRoot, "_metadata");
-                string manifestPath = Path.Combine(mountedDrive + "\\", "xServerManifest.json");
+                string manifestPath = Path.Combine(mountedDrive + "\\", manifestName);
                 Directory.CreateDirectory(cloneRoot);
                 Directory.CreateDirectory(metadataDir);
 
                 // Step 1: Capture fresh server metadata for disaster recovery
-                ReportProgress("Metadata", "Capturing xServer system metadata...", 12);
+                ReportProgress("Metadata", "Capturing Server system metadata...", 12);
                 CaptureRemoteMetadata(settings, metadataDir, ct, Log);
 
                 // Step 2: Walk remote filesystem for incremental diff
-                ReportProgress("Scanning", "Scanning remote files on xServer...", 18);
+                ReportProgress("Scanning", "Scanning remote files on Server...", 18);
                 Log("INFO", $"Scanning {settings.IncludePaths.Count} remote paths on {settings.Host}...");
                 var (remoteFiles, symlinks) = ScanRemoteFiles(settings, ct);
                 prog.Scanned = remoteFiles.Count;
@@ -375,7 +378,7 @@ namespace xBackup
             return result;
         }
 
-        private static void CaptureRemoteMetadata(XServerSettings settings, string metadataDir, CancellationToken ct, Action<string, string> log)
+        private static void CaptureRemoteMetadata(ServerSettings settings, string metadataDir, CancellationToken ct, Action<string, string> log)
         {
             string cmd = @"sudo bash -c '
 echo ""===DATE===""; date -u +%Y-%m-%dT%H:%M:%SZ
@@ -400,7 +403,7 @@ echo ""===DPKG===""; dpkg --get-selections 2>/dev/null
             }
         }
 
-        private static (List<RemoteFileInfo> files, List<string> symlinks) ScanRemoteFiles(XServerSettings settings, CancellationToken ct)
+        private static (List<RemoteFileInfo> files, List<string> symlinks) ScanRemoteFiles(ServerSettings settings, CancellationToken ct)
         {
             string includesJson = JsonSerializer.Serialize(settings.IncludePaths);
             string excludesJson = JsonSerializer.Serialize(settings.ExcludePatterns);
@@ -517,7 +520,7 @@ out.flush()
         }
 
         private static void StreamTarBatch(
-            XServerSettings settings,
+            ServerSettings settings,
             List<RemoteFileInfo> batch,
             Dictionary<string, RemoteFileInfo> remoteLookup,
             string cloneRoot,
@@ -655,13 +658,13 @@ out.flush()
                 // tar exit code 1 = "file changed as we read it" (normal on live Linux servers)
                 if (process.ExitCode > 1 && !ct.IsCancellationRequested)
                 {
-                    AppLogger.Warn("XSERVER", $"tar batch exited with code {process.ExitCode}: {stderr.Trim()}");
+                    AppLogger.Warn("SERVER", $"tar batch exited with code {process.ExitCode}: {stderr.Trim()}");
                 }
             }
         }
 
         private static (int exitCode, string stdout, string stderr) RunSshCommand(
-            XServerSettings settings,
+            ServerSettings settings,
             string remoteCommand,
             string? stdinText,
             int timeoutMs,
@@ -718,7 +721,7 @@ out.flush()
                         {
                             if (candidate != manifestPath)
                             {
-                                AppLogger.Warn("XSERVER", "Recovered incremental manifest from backup (.bak).");
+                                AppLogger.Warn("SERVER", "Recovered incremental manifest from backup (.bak).");
                             }
                             return dict;
                         }
@@ -726,10 +729,10 @@ out.flush()
                 }
                 catch (Exception ex)
                 {
-                    AppLogger.Warn("XSERVER", $"Could not read manifest '{Path.GetFileName(candidate)}': {ex.Message}");
+                    AppLogger.Warn("SERVER", $"Could not read manifest '{Path.GetFileName(candidate)}': {ex.Message}");
                 }
             }
-            AppLogger.Warn("XSERVER", "Starting fresh xServer manifest index.");
+            AppLogger.Warn("SERVER", "Starting fresh Server manifest index.");
             return new Dictionary<string, ManifestEntry>(StringComparer.Ordinal);
         }
 
@@ -809,16 +812,16 @@ out.flush()
             catch { }
         }
 
-        private static void WriteReport(string destRoot, XServerBackupResult result, List<string> errors)
+        private static void WriteReport(string destRoot, ServerBackupResult result, List<string> errors)
         {
             try
             {
                 string dir = Path.Combine(destRoot, "BackupHistoryLogs");
                 Directory.CreateDirectory(dir);
-                string file = Path.Combine(dir, $"xServerReport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.txt");
+                string file = Path.Combine(dir, $"ServerReport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.txt");
                 using var sw = new StreamWriter(file, false, Encoding.UTF8);
                 sw.WriteLine("==========================================================================");
-                sw.WriteLine("xBACKUP - xSERVER INCREMENTAL REFS CLONE REPORT");
+                sw.WriteLine("xBACKUP - SERVER INCREMENTAL REFS CLONE REPORT");
                 sw.WriteLine($"Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
                 sw.WriteLine("==========================================================================");
                 sw.WriteLine($"Duration:                 {result.Duration:hh\\:mm\\:ss}");

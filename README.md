@@ -14,7 +14,7 @@ xBackup is built to solve a practical problem: keeping recoverable copies of imp
 - Consolidates expired snapshots via crash-safe staged promotion so retained recovery points keep every required version intact.
 - Includes configurable exclusions for caches, temporary files, build output, and other noisy directories.
 
-### Linux / xServer backups
+### Linux / Server backups
 - Connects to Linux hosts over SSH.
 - Scans configured remote paths and transfers changed data incrementally.
 - Stores the server backup in its own local VHDX container.
@@ -109,7 +109,7 @@ dotnet test xBackup.slnx -c Release
 - `LocalBackupEngine.cs` & `RetentionEngine.cs` — incremental snapshot engine and crash-safe merge-forward retention.
 - `RestoreEngine.cs` — SHA-256-verified point-in-time restore workflow.
 - `MainWindow.xaml*` — primary WPF application interface.
-- `XServerBackupEngine.cs` — incremental SSH-based Linux server backup.
+- `ServerBackupEngine.cs` — incremental SSH-based Linux server backup.
 - `BackupCatalog.cs` — local snapshot and version catalog.
 - `xBackup.Tests/` — automated xUnit tests for backup, retention, restore, and Drive quota/rate-limit handling.
 

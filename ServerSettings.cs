@@ -5,14 +5,17 @@ using System.Text.Json;
 
 namespace xBackup
 {
-    public class XServerSettings
+    public class ServerSettings
     {
         public bool Enabled { get; set; } = false;
         public string Host { get; set; } = string.Empty;
         public string Username { get; set; } = string.Empty;
         public int SshPort { get; set; } = 22;
         public string DestinationRoot { get; set; } = string.Empty;
-        public string VhdxFileName { get; set; } = "xServerBackup.vhdx";
+        public string VhdxFileName { get; set; } = "ServerBackup.vhdx";
+        public string CloneFolderName { get; set; } = "ServerClone";
+        public string ManifestFileName { get; set; } = "ServerManifest.json";
+        public string VolumeLabel { get; set; } = "ServerReFS";
         public int ContainerSizeGb { get; set; } = 100;
         public string MountDriveLetter { get; set; } = "Y";
         public bool MirrorDeletions { get; set; } = true;
@@ -59,17 +62,17 @@ namespace xBackup
 
         public string VhdxFullPath => string.IsNullOrWhiteSpace(DestinationRoot)
             ? string.Empty
-            : Path.Combine(DestinationRoot, string.IsNullOrWhiteSpace(VhdxFileName) ? "xServerBackup.vhdx" : VhdxFileName);
+            : Path.Combine(DestinationRoot, string.IsNullOrWhiteSpace(VhdxFileName) ? "ServerBackup.vhdx" : VhdxFileName);
 
         private static string GetSettingsPath()
         {
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string folder = Path.Combine(appData, "SmartBackupEngine");
             if (!Directory.Exists(folder)) Directory.CreateDirectory(folder);
-            return Path.Combine(folder, "xserver_settings.json");
+            return Path.Combine(folder, "server_settings.json");
         }
 
-        public static XServerSettings Load()
+        public static ServerSettings Load()
         {
             try
             {
@@ -77,15 +80,15 @@ namespace xBackup
                 if (File.Exists(path))
                 {
                     string json = File.ReadAllText(path);
-                    var loaded = JsonSerializer.Deserialize<XServerSettings>(json);
+                    var loaded = JsonSerializer.Deserialize<ServerSettings>(json);
                     if (loaded != null) return loaded;
                 }
             }
             catch (Exception ex)
             {
-                AppLogger.Warn("XSERVER", $"Failed to load xServer settings: {ex.Message}");
+                AppLogger.Warn("SERVER", $"Failed to load Server settings: {ex.Message}");
             }
-            return new XServerSettings();
+            return new ServerSettings();
         }
 
         public void Save()
@@ -98,7 +101,7 @@ namespace xBackup
             }
             catch (Exception ex)
             {
-                AppLogger.Warn("XSERVER", $"Failed to save xServer settings: {ex.Message}");
+                AppLogger.Warn("SERVER", $"Failed to save Server settings: {ex.Message}");
             }
         }
     }
