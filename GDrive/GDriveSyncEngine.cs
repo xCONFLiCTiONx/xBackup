@@ -77,6 +77,7 @@ namespace xBackup.GDrive
         private readonly List<(FileSystemWatcher Watcher, SymlinkWatchTarget Target)> _watchers = [];
         private readonly ConcurrentDictionary<string, PendingWatchItem> _pendingWatchEvents = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, DateTime> _suppressWatcherUntilUtc = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeUploadCtsByPath = new(StringComparer.OrdinalIgnoreCase);
 
         private CancellationTokenSource? _engineCts;
         private CancellationTokenSource? _activeSyncCts;
@@ -596,6 +597,12 @@ namespace xBackup.GDrive
             Dictionary<string, string> remoteFolders,
             CancellationToken ct)
         {
+            if (!File.Exists(lf.FullPath))
+            {
+                _skipped++;
+                return;
+            }
+
             if (remoteMatch != null)
             {
                 // Fast local MD5 check (SQLite-cached by size + mtime)
@@ -723,12 +730,55 @@ namespace xBackup.GDrive
                 return;
             }
 
+            string normalizedPath = Path.GetFullPath(lf.FullPath);
+            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _activeUploadCtsByPath[normalizedPath] = uploadCts;
+
             var progress = new Progress<double>(pct =>
             {
+                if (!File.Exists(normalizedPath))
+                {
+                    try { uploadCts.Cancel(); } catch { }
+                    return;
+                }
                 UpdateProgress($"Uploading {lf.RelativePath} ({pct:F0}%)", pct, indeterminate: false);
             });
 
-            var uploaded = await _api.UploadFileAsync(lf.FullPath, parentFolderId, existingFileId, _store, progress, ct).ConfigureAwait(false);
+            RemoteDriveItem uploaded;
+            try
+            {
+                uploaded = await _api.UploadFileAsync(lf.FullPath, parentFolderId, existingFileId, _store, progress, uploadCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && uploadCts.IsCancellationRequested)
+            {
+                Log("INFO", $"Aborted upload for '{lf.RelativePath}' because the local file was renamed, moved, or deleted.");
+                return;
+            }
+            catch (FileNotFoundException) when (!ct.IsCancellationRequested)
+            {
+                Log("INFO", $"Skipped upload for '{lf.RelativePath}' because the local file was renamed, moved, or deleted.");
+                return;
+            }
+            finally
+            {
+                _activeUploadCtsByPath.TryRemove(new KeyValuePair<string, CancellationTokenSource>(normalizedPath, uploadCts));
+            }
+
+            // If the file was renamed, moved, or deleted right as a new upload finished, clean up the orphaned remote file
+            if (!File.Exists(normalizedPath))
+            {
+                if (existingFileId == null && !string.IsNullOrWhiteSpace(uploaded.Id))
+                {
+                    try
+                    {
+                        await _api.TrashFileAsync(uploaded.Id, _store, ct).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+                Log("INFO", $"Cleaned up upload for '{lf.RelativePath}' because the local file was renamed, moved, or deleted during upload.");
+                return;
+            }
+
             string effectiveMd5 = !string.IsNullOrEmpty(uploaded.Md5Checksum)
                 ? uploaded.Md5Checksum
                 : (knownLocalMd5 ?? await GoogleDriveApiClient.ComputeLocalMd5Async(lf.FullPath, lf.Size, lf.LastWriteTimeUtc.Ticks, _store, ct).ConfigureAwait(false));
@@ -910,10 +960,32 @@ namespace xBackup.GDrive
             _pendingWatchEvents[key] = new PendingWatchItem(WatchAction.Upsert, target.Mapping, fullPath, rel, null, DateTime.UtcNow.AddMilliseconds(2500));
         }
 
+        private void CancelActiveUploadsForPath(string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath) || _activeUploadCtsByPath.IsEmpty) return;
+
+            string normalized;
+            try { normalized = Path.GetFullPath(fullPath); }
+            catch { normalized = fullPath; }
+
+            string folderPrefix = normalized.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            foreach (var kv in _activeUploadCtsByPath)
+            {
+                if (string.Equals(kv.Key, normalized, StringComparison.OrdinalIgnoreCase) ||
+                    kv.Key.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { kv.Value.Cancel(); } catch { }
+                }
+            }
+        }
+
         private void EnqueueWatchDelete(SymlinkWatchTarget target, string fullPath)
         {
             if (!_isRunning || _isWatcherPaused || !_settings.EnableRealtimeWatcher) return;
             if (IsWatcherSuppressed(fullPath)) return;
+
+            CancelActiveUploadsForPath(fullPath);
 
             string rel = target.TranslateToLogicalRelativePath(fullPath);
             if (string.IsNullOrWhiteSpace(rel)) return;
@@ -926,6 +998,8 @@ namespace xBackup.GDrive
         {
             if (!_isRunning || _isWatcherPaused || !_settings.EnableRealtimeWatcher) return;
             if (IsWatcherSuppressed(newFullPath) || IsWatcherSuppressed(oldFullPath)) return;
+
+            CancelActiveUploadsForPath(oldFullPath);
 
             string oldRel = target.TranslateToLogicalRelativePath(oldFullPath);
             string newRel = target.TranslateToLogicalRelativePath(newFullPath);

@@ -433,7 +433,7 @@ namespace xBackup.GDrive
             long totalLength = fi.Length;
             string effectiveParent = string.IsNullOrWhiteSpace(parentFolderId) ? "root" : parentFolderId;
 
-            using var stream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var stream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
             DriveFile? responseFile;
             if (!string.IsNullOrWhiteSpace(existingFileId))
@@ -615,7 +615,7 @@ namespace xBackup.GDrive
                 return cached;
 
             using var md5 = MD5.Create();
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
             byte[] hash = await md5.ComputeHashAsync(fs, ct).ConfigureAwait(false);
             string hex = Convert.ToHexString(hash).ToLowerInvariant();
             store.UpsertLocalMd5(filePath, knownSize, knownMtimeUtcTicks, hex);
