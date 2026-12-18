@@ -4,6 +4,8 @@
 
 xBackup is built to solve a practical problem: keeping recoverable copies of important development and personal data without relying on a single backup destination or repeatedly copying unchanged files.
 
+> **New computer?** Follow the [complete xBackup setup guide](Guide.md) for cloning, installation, local backup configuration, optional Ubuntu/xServer SSH backups, and Google Drive OAuth setup.
+
 ## What it does
 
 ### Local Windows backups
