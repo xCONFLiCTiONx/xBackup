@@ -1693,10 +1693,19 @@ namespace xBackup
                         log: (lvl, msg) => AppendLog(msg, lvl == "ERROR" ? DangerBrushColor : lvl == "WARN" ? AccentBrightBrush : lvl == "INFO" ? MutedBrushColor : DefaultTextBrush),
                         onProgress: p => Dispatcher.Invoke(() =>
                         {
-                            CurrentFilePath = p.CurrentFile;
-                            TxtProgressDetails.Text = $"[Home-PC • {p.CurrentIndex:N0}/{p.TotalFiles:N0}] {Path.GetFileName(p.CurrentFile)}";
-                            TxtProgressDetails.Foreground = AccentBrightBrush;
-                            PrgBar.Value = p.CurrentIndex;
+                            if (!string.IsNullOrEmpty(p.StatusOverride))
+                            {
+                                CurrentFilePath = null;
+                                TxtProgressDetails.Text = $"[Home-PC] {p.StatusOverride}";
+                                TxtProgressDetails.Foreground = AccentBrightBrush;
+                            }
+                            else
+                            {
+                                CurrentFilePath = p.CurrentFile;
+                                TxtProgressDetails.Text = $"[Home-PC • {p.CurrentIndex:N0}/{p.TotalFiles:N0}] {Path.GetFileName(p.CurrentFile)}";
+                                TxtProgressDetails.Foreground = AccentBrightBrush;
+                                PrgBar.Value = p.CurrentIndex;
+                            }
                             LblBackedUp.Text = p.BackedUpCount.ToString("N0");
                             LblUpToDate.Text = p.UpToDateCount.ToString("N0");
                             LblLocked.Text = p.LockedCount.ToString("N0");
@@ -1787,6 +1796,11 @@ namespace xBackup
 
                 if (mountedByUs || forceDismountOnFinish)
                 {
+                    Dispatcher.Invoke(() =>
+                    {
+                        TxtProgressDetails.Text = "[Home-PC] Dismounting VHDX container...";
+                        TxtProgressDetails.Foreground = AccentBrightBrush;
+                    });
                     bool ok = VhdxManager.DismountVhdxVerified(
                         vhdxPath,
                         "Home-PC",

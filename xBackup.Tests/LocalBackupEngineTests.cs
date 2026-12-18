@@ -368,5 +368,38 @@ namespace xBackup.Tests
             Assert.Throws<InvalidOperationException>(() => VhdxManager.EnsureVhdxExists(existingVhdx, 20, "Z"));
             Assert.Equal("existing-backup-data", File.ReadAllText(existingVhdx));
         }
+
+        [Fact]
+        public void PostCopyStages_ProvideStatusOverrideAndCompleteQuickly()
+        {
+            using var ws = new TempWorkspace();
+            var t0 = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+            var f1 = ws.WriteSourceFile(ws.SourceA, "sample.txt", "content", t0);
+
+            using var catalog = new BackupCatalog(ws.CatalogPath, openRetries: 1, retryDelayMs: 0);
+            var engine = new LocalBackupEngine();
+
+            var statusOverrides = new List<string>();
+            var opts = CreateOptions(ws, t0, ws.SourceA);
+            opts.RunRetentionAfterBackup = true;
+            opts.RetentionDays = 30;
+
+            var result = engine.RunSnapshot(
+                catalog,
+                opts,
+                CancellationToken.None,
+                onProgress: p =>
+                {
+                    if (!string.IsNullOrEmpty(p.StatusOverride))
+                    {
+                        statusOverrides.Add(p.StatusOverride);
+                    }
+                });
+
+            Assert.True(result.Completed);
+            Assert.Contains("Checking for deleted files...", statusOverrides);
+            Assert.Contains("Finalizing snapshot catalog...", statusOverrides);
+            Assert.Contains("Running retention engine (consolidating expired snapshots)...", statusOverrides);
+        }
     }
 }

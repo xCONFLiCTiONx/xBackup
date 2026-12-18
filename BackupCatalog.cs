@@ -96,6 +96,7 @@ namespace xBackup
                 CREATE INDEX IF NOT EXISTS IDX_Files_NormalizedPath ON Files(NormalizedPath);
                 CREATE INDEX IF NOT EXISTS IDX_FileVersions_FileId_SnapshotId ON FileVersions(FileId, SnapshotId);
                 CREATE INDEX IF NOT EXISTS IDX_FileVersions_SnapshotId ON FileVersions(SnapshotId);
+                CREATE INDEX IF NOT EXISTS IDX_FileVersions_BackupPath ON FileVersions(BackupPath);
             ";
 
             using (var command = _connection.CreateCommand())
@@ -138,24 +139,40 @@ namespace xBackup
             }
         }
 
-        public void UpdateSnapshotStatus(int id, SnapshotStatus status, DateTime? completedUtc = null)
+        public SqliteTransaction BeginTransaction()
         {
-            using (var command = _connection.CreateCommand())
+            if (_connection.State != System.Data.ConnectionState.Open)
             {
-                command.CommandText = @"
-                    UPDATE Snapshots
-                    SET Status = @status, CompletedUtc = @completed
-                    WHERE Id = @id";
-
-                object completedValue = status == SnapshotStatus.Complete
-                    ? (completedUtc ?? DateTime.UtcNow).ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
-                    : DBNull.Value;
-
-                command.Parameters.AddWithValue("@status", status.ToString());
-                command.Parameters.AddWithValue("@completed", completedValue);
-                command.Parameters.AddWithValue("@id", id);
-                command.ExecuteNonQuery();
+                _connection.Open();
             }
+            return _connection.BeginTransaction();
+        }
+
+        public void UpdateSnapshotStatus(int id, SnapshotStatus status, DateTime? completedUtc = null, SqliteTransaction? transaction = null)
+        {
+            Action body = () =>
+            {
+                using (var command = _connection.CreateCommand())
+                {
+                    if (transaction != null) command.Transaction = transaction;
+                    command.CommandText = @"
+                        UPDATE Snapshots
+                        SET Status = @status, CompletedUtc = @completed
+                        WHERE Id = @id";
+
+                    object completedValue = status == SnapshotStatus.Complete
+                        ? (completedUtc ?? DateTime.UtcNow).ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+                        : DBNull.Value;
+
+                    command.Parameters.AddWithValue("@status", status.ToString());
+                    command.Parameters.AddWithValue("@completed", completedValue);
+                    command.Parameters.AddWithValue("@id", id);
+                    command.ExecuteNonQuery();
+                }
+            };
+
+            if (transaction != null) body();
+            else RunWithRetry<object?>(() => { body(); return null; });
         }
 
         public void DeleteSnapshot(int id)
@@ -175,14 +192,15 @@ namespace xBackup
             });
         }
 
-        public BackupFile GetOrCreateFile(string sourcePath)
+        public BackupFile GetOrCreateFile(string sourcePath, SqliteTransaction? transaction = null)
         {
-            return RunWithRetry(() =>
+            Func<BackupFile> body = () =>
             {
                 string normalized = NormalizePath(sourcePath);
 
                 using (var command = _connection.CreateCommand())
                 {
+                    if (transaction != null) command.Transaction = transaction;
                     command.CommandText = "SELECT Id, SourcePath FROM Files WHERE NormalizedPath = @norm";
                     command.Parameters.AddWithValue("@norm", normalized);
 
@@ -202,6 +220,7 @@ namespace xBackup
 
                 using (var command = _connection.CreateCommand())
                 {
+                    if (transaction != null) command.Transaction = transaction;
                     command.CommandText = @"
                         INSERT INTO Files (SourcePath, NormalizedPath)
                         VALUES (@source, @norm);
@@ -217,7 +236,9 @@ namespace xBackup
                         NormalizedPath = normalized
                     };
                 }
-            });
+            };
+
+            return transaction != null ? body() : RunWithRetry(body);
         }
 
         public FileVersion? GetLatestVersion(int fileId, int? maxSnapshotId = null)
@@ -278,12 +299,13 @@ namespace xBackup
             });
         }
 
-        public void AddFileVersion(FileVersion version)
+        public void AddFileVersion(FileVersion version, SqliteTransaction? transaction = null)
         {
-            RunWithRetry<object?>(() =>
+            Action body = () =>
             {
                 using (var command = _connection.CreateCommand())
                 {
+                    if (transaction != null) command.Transaction = transaction;
                     command.CommandText = @"
                         INSERT INTO FileVersions (FileId, SnapshotId, BackupPath, Size, LastWriteUtc, Hash, ChangeType, IsCorrupted)
                         VALUES (@fileId, @snapId, @path, @size, @write, @hash, @type, @isCorrupted)";
@@ -299,8 +321,10 @@ namespace xBackup
 
                     command.ExecuteNonQuery();
                 }
-                return null;
-            });
+            };
+
+            if (transaction != null) body();
+            else RunWithRetry<object?>(() => { body(); return null; });
         }
 
         public List<Snapshot> GetSnapshots()
@@ -674,6 +698,54 @@ namespace xBackup
                     return Convert.ToInt32(command.ExecuteScalar()) > 0;
                 }
             });
+        }
+
+        public HashSet<int> GetFileIdsWithCompletedVersionsBetween(int afterSnapshotId, int upToSnapshotId)
+        {
+            return RunWithRetry(() =>
+            {
+                var set = new HashSet<int>();
+                using (var command = _connection.CreateCommand())
+                {
+                    command.CommandText = @"
+                        SELECT DISTINCT fv.FileId
+                        FROM FileVersions fv
+                        JOIN Snapshots s ON fv.SnapshotId = s.Id
+                        WHERE fv.SnapshotId > @afterSnap
+                          AND fv.SnapshotId <= @upToSnap
+                          AND s.Status = 'Complete'";
+                    command.Parameters.AddWithValue("@afterSnap", afterSnapshotId);
+                    command.Parameters.AddWithValue("@upToSnap", upToSnapshotId);
+                    using (var reader = command.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            set.Add(reader.GetInt32(0));
+                        }
+                    }
+                }
+                return set;
+            });
+        }
+
+        public void AdoptFileVersionToSnapshot(int fileId, int newSnapshotId, SqliteTransaction? tx = null)
+        {
+            Action body = () =>
+            {
+                using var command = _connection.CreateCommand();
+                if (tx != null) command.Transaction = tx;
+                command.CommandText = @"
+                    UPDATE FileVersions
+                    SET SnapshotId = @newSnap
+                    WHERE FileId = @fileId
+                      AND SnapshotId IN (SELECT Id FROM Snapshots WHERE Status = 'Failed' OR Status = 'Running')";
+                command.Parameters.AddWithValue("@newSnap", newSnapshotId);
+                command.Parameters.AddWithValue("@fileId", fileId);
+                command.ExecuteNonQuery();
+            };
+
+            if (tx != null) body();
+            else RunWithRetry<object?>(() => { body(); return null; });
         }
 
         public bool IsFolderReferencedByOtherSnapshots(string folderName, int excludedSnapshotId)

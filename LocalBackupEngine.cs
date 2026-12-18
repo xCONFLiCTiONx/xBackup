@@ -93,6 +93,7 @@ namespace xBackup
         public long UpToDateCount { get; init; }
         public long LockedCount { get; init; }
         public long BytesCopied { get; init; }
+        public string? StatusOverride { get; init; }
     }
 
     public sealed class LocalBackupResult
@@ -140,8 +141,11 @@ namespace xBackup
             // 1. Clean up incomplete/failed snapshots & orphaned temp files FIRST
             // so recovery still works even when the container has 0 bytes free.
             var retentionEngine = new RetentionEngine(_fs);
-            retentionEngine.CleanupFailedSnapshots(catalog, backupRoot, log);
-            catalog.MarkAbandonedSnapshotsFailed();
+            if (options.ResumedFilesToProcess == null)
+            {
+                retentionEngine.CleanupFailedSnapshots(catalog, backupRoot, log);
+                catalog.MarkAbandonedSnapshotsFailed();
+            }
 
             // 2. Pre-flight container free-space check
             if (options.MinimumFreeSpaceBytes > 0)
@@ -234,183 +238,263 @@ namespace xBackup
                 return result;
             }
 
-            int startIndex = 0;
+            int startIndex = options.ResumedStartIndex;
+            if (startIndex > 0)
+            {
+                result.BackedUpCount = options.InitialBackedUpCount;
+                result.UpToDateCount = options.InitialUpToDateCount;
+                result.LockedOrSkippedCount = options.InitialLockedCount;
+                result.BytesCopied = options.InitialBytesCopied;
+            }
+
             var seenFileIds = new HashSet<int>();
 
-            for (int i = startIndex; i < filesToProcess.Count; i++)
+            using (var tx = catalog.BeginTransaction())
             {
-                if (cancellationToken.IsCancellationRequested)
+                if (startIndex > 0)
                 {
-                    onBeforeCancellationThrow?.Invoke(
-                        i,
-                        filesToProcess,
-                        result.BackedUpCount,
-                        result.UpToDateCount,
-                        result.LockedOrSkippedCount,
-                        result.BytesCopied);
-                    catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Failed);
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
-                string file = filesToProcess[i];
-                int currentIndex = i + 1;
-                if (currentIndex % 100 == 0 || currentIndex == filesToProcess.Count)
-                {
-                    onProgress?.Invoke(new LocalBackupProgress
+                    for (int j = 0; j < startIndex && j < filesToProcess.Count; j++)
                     {
-                        CurrentFile = file,
-                        CurrentIndex = currentIndex,
-                        TotalFiles = filesToProcess.Count,
-                        BackedUpCount = result.BackedUpCount,
-                        UpToDateCount = result.UpToDateCount,
-                        LockedCount = result.LockedOrSkippedCount,
-                        BytesCopied = result.BytesCopied
-                    });
+                        var prevFile = catalog.GetOrCreateFile(filesToProcess[j], tx);
+                        seenFileIds.Add(prevFile.Id);
+                        catalog.AdoptFileVersionToSnapshot(prevFile.Id, snapshot.Id, tx);
+                    }
                 }
 
-                (long Length, DateTime LastWriteUtc) metaBefore;
-                try
+                int uncommittedCount = 0;
+                for (int i = startIndex; i < filesToProcess.Count; i++)
                 {
-                    if (!_fs.FileExists(file)) continue;
-                    metaBefore = _fs.GetFileMetadata(file);
-                }
-                catch (Exception ex)
-                {
-                    result.LockedOrSkippedCount++;
-                    result.Errors.Add($"-> {file} | Reason: {ex.Message}");
-                    continue;
-                }
-
-                var catalogFile = catalog.GetOrCreateFile(file);
-                seenFileIds.Add(catalogFile.Id);
-                var latestVersion = catalog.GetLatestVersion(catalogFile.Id);
-
-                bool needsCopy = true;
-                ChangeType changeType = ChangeType.New;
-
-                if (latestVersion != null && latestVersion.ChangeType != ChangeType.Deleted && !latestVersion.IsCorrupted)
-                {
-                    bool sizeMatch = latestVersion.Size == metaBefore.Length;
-                    bool dateMatch = latestVersion.LastWriteUtc.ToUniversalTime().Ticks == metaBefore.LastWriteUtc.ToUniversalTime().Ticks;
-
-                    if (sizeMatch && dateMatch)
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        if (options.ChangeDetectionMode == LocalChangeDetectionMode.VerifySourceHash &&
-                            !string.IsNullOrWhiteSpace(latestVersion.Hash))
+                        try { tx.Commit(); } catch { }
+                        onBeforeCancellationThrow?.Invoke(
+                            i,
+                            filesToProcess,
+                            result.BackedUpCount,
+                            result.UpToDateCount,
+                            result.LockedOrSkippedCount,
+                            result.BytesCopied);
+                        catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Failed);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
+                    string file = filesToProcess[i];
+                    int currentIndex = i + 1;
+                    if (currentIndex % 100 == 0 || currentIndex == filesToProcess.Count)
+                    {
+                        onProgress?.Invoke(new LocalBackupProgress
                         {
-                            try
+                            CurrentFile = file,
+                            CurrentIndex = currentIndex,
+                            TotalFiles = filesToProcess.Count,
+                            BackedUpCount = result.BackedUpCount,
+                            UpToDateCount = result.UpToDateCount,
+                            LockedCount = result.LockedOrSkippedCount,
+                            BytesCopied = result.BytesCopied
+                        });
+                    }
+
+                    (long Length, DateTime LastWriteUtc) metaBefore;
+                    try
+                    {
+                        if (!_fs.FileExists(file)) continue;
+                        metaBefore = _fs.GetFileMetadata(file);
+                    }
+                    catch (Exception ex)
+                    {
+                        result.LockedOrSkippedCount++;
+                        result.Errors.Add($"-> {file} | Reason: {ex.Message}");
+                        continue;
+                    }
+
+                    var catalogFile = catalog.GetOrCreateFile(file, tx);
+                    seenFileIds.Add(catalogFile.Id);
+                    var latestVersion = catalog.GetLatestVersion(catalogFile.Id);
+
+                    bool needsCopy = true;
+                    ChangeType changeType = ChangeType.New;
+
+                    if (latestVersion != null && latestVersion.ChangeType != ChangeType.Deleted && !latestVersion.IsCorrupted)
+                    {
+                        bool sizeMatch = latestVersion.Size == metaBefore.Length;
+                        bool dateMatch = latestVersion.LastWriteUtc.ToUniversalTime().Ticks == metaBefore.LastWriteUtc.ToUniversalTime().Ticks;
+
+                        if (sizeMatch && dateMatch)
+                        {
+                            if (options.ChangeDetectionMode == LocalChangeDetectionMode.VerifySourceHash &&
+                                !string.IsNullOrWhiteSpace(latestVersion.Hash))
                             {
-                                string sourceHash = ComputeStreamSha256(file, cancellationToken);
-                                if (string.Equals(sourceHash, latestVersion.Hash, StringComparison.OrdinalIgnoreCase))
+                                try
                                 {
-                                    needsCopy = false;
+                                    string sourceHash = ComputeStreamSha256(file, cancellationToken);
+                                    if (string.Equals(sourceHash, latestVersion.Hash, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        needsCopy = false;
+                                    }
+                                    else
+                                    {
+                                        changeType = ChangeType.Modified;
+                                    }
                                 }
-                                else
+                                catch (OperationCanceledException)
                                 {
-                                    changeType = ChangeType.Modified;
+                                    try { tx.Rollback(); } catch { }
+                                    throw;
+                                }
+                                catch (Exception ex)
+                                {
+                                    result.LockedOrSkippedCount++;
+                                    result.Errors.Add($"-> {file} | Reason: {ex.Message}");
+                                    continue;
                                 }
                             }
-                            catch (OperationCanceledException)
+                            else
                             {
-                                throw;
-                            }
-                            catch (Exception ex)
-                            {
-                                result.LockedOrSkippedCount++;
-                                result.Errors.Add($"-> {file} | Reason: {ex.Message}");
-                                continue;
+                                needsCopy = false;
                             }
                         }
                         else
                         {
-                            needsCopy = false;
+                            changeType = ChangeType.Modified;
+                        }
+                    }
+
+                    if (!needsCopy)
+                    {
+                        result.UpToDateCount++;
+                        continue;
+                    }
+
+                    string relativeStructurePath = MapToBackupPath(file);
+                    string destFilePath = Path.Combine(activeSnapshotDir, relativeStructurePath);
+
+                    if (TryCopyFileVerified(file, destFilePath, options.MaxMidCopyRetries, cancellationToken, out string hash, out long copiedSize, out DateTime copiedMtimeUtc, out string? copyError))
+                    {
+                        if (options.EnableTransparentCompression)
+                        {
+                            (_postCopyTransform ?? CompressFileTransparently).Invoke(destFilePath);
+                        }
+
+                        catalog.AddFileVersion(new FileVersion
+                        {
+                            FileId = catalogFile.Id,
+                            SnapshotId = snapshot.Id,
+                            BackupPath = Path.Combine(snapshotFolderName, relativeStructurePath),
+                            Size = copiedSize,
+                            LastWriteUtc = copiedMtimeUtc,
+                            Hash = hash,
+                            ChangeType = changeType
+                        }, tx);
+
+                        result.BytesCopied += copiedSize;
+                        result.BackedUpCount++;
+                        uncommittedCount++;
+
+                        if (uncommittedCount >= 2000)
+                        {
+                            tx.Commit();
+                            uncommittedCount = 0;
                         }
                     }
                     else
                     {
-                        changeType = ChangeType.Modified;
+                        result.LockedOrSkippedCount++;
+                        if (!string.IsNullOrEmpty(copyError))
+                        {
+                            result.Errors.Add($"-> {file} | Reason: {copyError}");
+                        }
                     }
                 }
 
-                if (!needsCopy)
-                {
-                    result.UpToDateCount++;
-                    continue;
-                }
-
-                string relativeStructurePath = MapToBackupPath(file);
-                string destFilePath = Path.Combine(activeSnapshotDir, relativeStructurePath);
-
-                if (TryCopyFileVerified(file, destFilePath, options.MaxMidCopyRetries, cancellationToken, out string hash, out long copiedSize, out DateTime copiedMtimeUtc, out string? copyError))
-                {
-                    if (options.EnableTransparentCompression)
-                    {
-                        (_postCopyTransform ?? CompressFileTransparently).Invoke(destFilePath);
-                    }
-
-                    catalog.AddFileVersion(new FileVersion
-                    {
-                        FileId = catalogFile.Id,
-                        SnapshotId = snapshot.Id,
-                        BackupPath = Path.Combine(snapshotFolderName, relativeStructurePath),
-                        Size = copiedSize,
-                        LastWriteUtc = copiedMtimeUtc,
-                        Hash = hash,
-                        ChangeType = changeType
-                    });
-
-                    result.BytesCopied += copiedSize;
-                    result.BackedUpCount++;
-                }
-                else
-                {
-                    result.LockedOrSkippedCount++;
-                    if (!string.IsNullOrEmpty(copyError))
-                    {
-                        result.Errors.Add($"-> {file} | Reason: {copyError}");
-                    }
-                }
+                tx.Commit();
             }
 
-            // 3. Scoped deletion tracking (never treat files under inaccessible roots/dirs as deleted)
+            // 3. Fast scoped deletion tracking (never treat files under inaccessible roots/dirs as deleted)
+            onProgress?.Invoke(new LocalBackupProgress
+            {
+                StatusOverride = "Checking for deleted files...",
+                CurrentIndex = filesToProcess.Count,
+                TotalFiles = filesToProcess.Count,
+                BackedUpCount = result.BackedUpCount,
+                UpToDateCount = result.UpToDateCount,
+                LockedCount = result.LockedOrSkippedCount,
+                BytesCopied = result.BytesCopied
+            });
+            log?.Invoke("INFO", "Checking catalog for deleted files...");
+
             if (options.ResumedFilesToProcess == null || availableRoots.Count > 0)
             {
-                foreach (var f in catalog.GetAllFiles())
+                var latestActiveFiles = catalog.GetLatestFiles();
+                if (latestActiveFiles.Count > 0)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (seenFileIds.Contains(f.Id)) continue;
-
-                    if (!IsUnderAnyPrefix(f.SourcePath, availableRoots)) continue;
-                    if (IsUnderAnyPrefix(f.SourcePath, result.InaccessibleRoots)) continue;
-                    if (IsUnderAnyPrefix(f.SourcePath, inaccessibleDirs)) continue;
-                    if (!options.IsPathIncluded(f.SourcePath) || options.IsPathExcluded(f.SourcePath, false)) continue;
-
-                    var lastV = catalog.GetLatestVersion(f.Id);
-                    if (lastV != null && lastV.ChangeType != ChangeType.Deleted)
+                    using var delTx = catalog.BeginTransaction();
+                    foreach (var (f, v) in latestActiveFiles)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (seenFileIds.Contains(f.Id)) continue;
+
+                        if (!IsUnderAnyPrefix(f.SourcePath, availableRoots)) continue;
+                        if (IsUnderAnyPrefix(f.SourcePath, result.InaccessibleRoots)) continue;
+                        if (IsUnderAnyPrefix(f.SourcePath, inaccessibleDirs)) continue;
+                        if (!options.IsPathIncluded(f.SourcePath) || options.IsPathExcluded(f.SourcePath, false)) continue;
+
                         catalog.AddFileVersion(new FileVersion
                         {
                             FileId = f.Id,
                             SnapshotId = snapshot.Id,
                             ChangeType = ChangeType.Deleted
-                        });
+                        }, delTx);
                         result.DeletedCount++;
                     }
+                    delTx.Commit();
                 }
             }
+
+            onProgress?.Invoke(new LocalBackupProgress
+            {
+                StatusOverride = "Finalizing snapshot catalog...",
+                CurrentIndex = filesToProcess.Count,
+                TotalFiles = filesToProcess.Count,
+                BackedUpCount = result.BackedUpCount,
+                UpToDateCount = result.UpToDateCount,
+                LockedCount = result.LockedOrSkippedCount,
+                BytesCopied = result.BytesCopied
+            });
 
             catalog.UpdateSnapshotStatus(snapshot.Id, SnapshotStatus.Complete, options.UtcNowProvider());
             result.Completed = true;
 
             if (options.RunRetentionAfterBackup && options.RetentionDays > 0)
             {
+                onProgress?.Invoke(new LocalBackupProgress
+                {
+                    StatusOverride = "Running retention engine (consolidating expired snapshots)...",
+                    CurrentIndex = filesToProcess.Count,
+                    TotalFiles = filesToProcess.Count,
+                    BackedUpCount = result.BackedUpCount,
+                    UpToDateCount = result.UpToDateCount,
+                    LockedCount = result.LockedOrSkippedCount,
+                    BytesCopied = result.BytesCopied
+                });
+                log?.Invoke("INFO", "Running retention engine...");
+
                 result.Retention = retentionEngine.RunRetention(
                     catalog,
                     backupRoot,
                     options.RetentionDays,
                     options.UtcNowProvider(),
                     cancellationToken,
-                    log);
+                    log,
+                    onStatus: statusMsg => onProgress?.Invoke(new LocalBackupProgress
+                    {
+                        StatusOverride = $"Retention: {statusMsg}",
+                        CurrentIndex = filesToProcess.Count,
+                        TotalFiles = filesToProcess.Count,
+                        BackedUpCount = result.BackedUpCount,
+                        UpToDateCount = result.UpToDateCount,
+                        LockedCount = result.LockedOrSkippedCount,
+                        BytesCopied = result.BytesCopied
+                    }));
             }
 
             return result;

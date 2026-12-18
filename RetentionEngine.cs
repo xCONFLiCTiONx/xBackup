@@ -34,7 +34,8 @@ namespace xBackup
             int retentionDays,
             DateTime utcNow,
             CancellationToken ct,
-            Action<string, string>? log = null)
+            Action<string, string>? log = null,
+            Action<string>? onStatus = null)
         {
             var result = new RetentionResult();
             DateTime utcNowNormalized = utcNow.Kind == DateTimeKind.Utc ? utcNow : utcNow.ToUniversalTime();
@@ -83,6 +84,7 @@ namespace xBackup
             foreach (var oldSnap in expiredSnapshots)
             {
                 ct.ThrowIfCancellationRequested();
+                onStatus?.Invoke($"Consolidating expired snapshot {oldSnap.SnapshotDate:yyyy-MM-dd HH:mm:ss}...");
                 log?.Invoke("INFO", $"Consolidating expired snapshot: {oldSnap.SnapshotDate:yyyy-MM-dd HH:mm:ss}");
 
                 var candidateFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -92,6 +94,7 @@ namespace xBackup
                 var oldFilesToDeleteAfterPromote = new List<(string OldFullPath, string OldRelativePath)>();
                 bool snapFailed = false;
 
+                var fileIdsWithNewerVersion = catalog.GetFileIdsWithCompletedVersionsBetween(oldSnap.Id, targetSnap.Id);
                 var versions = catalog.GetFileVersionsForSnapshot(oldSnap.Id);
                 foreach (var v in versions)
                 {
@@ -105,7 +108,7 @@ namespace xBackup
                         candidateFolders.Add(v.BackupPath[..firstSlash]);
                     }
 
-                    bool neededByRetained = !v.IsCorrupted && !catalog.HasCompletedVersionBetween(v.FileId, oldSnap.Id, targetSnap.Id);
+                    bool neededByRetained = !v.IsCorrupted && !fileIdsWithNewerVersion.Contains(v.FileId);
                     if (!neededByRetained)
                     {
                         continue;
@@ -202,9 +205,11 @@ namespace xBackup
                     continue;
                 }
 
+                var referencedBackupPaths = new HashSet<string>(catalog.GetAllReferencedBackupPaths(), StringComparer.OrdinalIgnoreCase);
+
                 foreach (var (oldFull, oldRel) in oldFilesToDeleteAfterPromote)
                 {
-                    if (catalog.IsBackupPathReferenced(oldRel) || !_fs.FileExists(oldFull))
+                    if (referencedBackupPaths.Contains(oldRel) || !_fs.FileExists(oldFull))
                         continue;
 
                     try
